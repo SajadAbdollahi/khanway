@@ -5,7 +5,7 @@
 # Or install remotely from GitHub Release tarball.
 set -e
 
-REPO_RAW="${KHANWAY_REPO:-https://raw.githubusercontent.com/YOUR_USERNAME/khanway/main}"
+REPO_RAW="${KHANWAY_REPO:-https://raw.githubusercontent.com/SajadAbdollahi/khanway/main}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd || echo "")"
 
 echo "============================================"

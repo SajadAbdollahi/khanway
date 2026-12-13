@@ -68,19 +68,19 @@ khanway/
 SSH into your OpenWrt router (`ssh root@192.168.1.1`) and run:
 
 ```sh
-wget -O /tmp/khanway.tar.gz https://github.com/YOUR_USERNAME/khanway/releases/latest/download/khanway-v1.0.0.tar.gz
+wget -O /tmp/khanway.tar.gz https://github.com/SajadAbdollahi/khanway/releases/latest/download/khanway-v1.0.0.tar.gz
 mkdir -p /tmp/khanway && tar -xzf /tmp/khanway.tar.gz -C /tmp/khanway
 sh /tmp/khanway/setup.sh
 ```
 
 ### Option 2: One-Line Remote Install on OpenWrt
 ```sh
-sh -c "$(curl -fsSL https://raw.githubusercontent.com/YOUR_USERNAME/khanway/main/setup.sh)"
+sh -c "$(curl -fsSL https://raw.githubusercontent.com/SajadAbdollahi/khanway/main/setup.sh)"
 ```
 
 ### Option 3: Deploy from Your Mac/Linux PC via SSH
 ```bash
-git clone https://github.com/YOUR_USERNAME/khanway.git
+git clone https://github.com/SajadAbdollahi/khanway.git
 cd khanway
 chmod +x install.sh
 ./install.sh root@192.168.1.1
