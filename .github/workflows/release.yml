@@ -1,0 +1,31 @@
+name: Release Khan Way
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Package Khan Way Release Archive
+        run: |
+          VERSION="${GITHUB_REF_NAME}"
+          mkdir -p release_pkg
+          cp -r web openwrt setup.sh install.sh README.md LICENSE release_pkg/
+          tar -czf "khanway-${VERSION}.tar.gz" -C release_pkg .
+          sha256sum "khanway-${VERSION}.tar.gz" > "khanway-${VERSION}.tar.gz.sha256"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            khanway-*.tar.gz
+            khanway-*.tar.gz.sha256
+          generate_release_notes: true

@@ -62,20 +62,46 @@ khanway/
 
 ---
 
-## 🚀 Quick Start
+## 🚀 Quick Start (Easy Install for Everyone)
 
-### Prerequisites on OpenWrt (`23.05+`)
-- `uhttpd`, `lua`, `luci-lib-jsonc`, `curl`, `coreutils-base64`
-- `xray-core` (`/usr/bin/xray`) + `v2ray-geoip` / `v2ray-geosite` in `/usr/share/xray/`
-- `kmod-nft-tproxy`, `kmod-tcp-bbr` (optional, for BBR), `relayd` (for Wi-Fi failover mode)
+### Option 1: Install from GitHub Release (Recommended)
+SSH into your OpenWrt router (`ssh root@192.168.1.1`) and run:
 
-### Deploy
-```bash
-chmod +x install.sh
-./install.sh root@192.168.1.30
+```sh
+wget -O /tmp/khanway.tar.gz https://github.com/YOUR_USERNAME/khanway/releases/latest/download/khanway-v1.0.0.tar.gz
+mkdir -p /tmp/khanway && tar -xzf /tmp/khanway.tar.gz -C /tmp/khanway
+sh /tmp/khanway/setup.sh
 ```
 
-Then open **`http://192.168.1.30:8888`** in your browser (default password: `admin` — change it immediately from the **🔒 Password** button).
+### Option 2: One-Line Remote Install on OpenWrt
+```sh
+sh -c "$(curl -fsSL https://raw.githubusercontent.com/YOUR_USERNAME/khanway/main/setup.sh)"
+```
+
+### Option 3: Deploy from Your Mac/Linux PC via SSH
+```bash
+git clone https://github.com/YOUR_USERNAME/khanway.git
+cd khanway
+chmod +x install.sh
+./install.sh root@192.168.1.1
+```
+
+### After Installation
+1. Open **`http://<your-router-ip>:8888`** in your browser.
+2. Default panel password: **`admin`** *(change it via **🔒 Password** in the header)*.
+3. Default `free` Wi-Fi password: **`khanway123`** *(change it in **⚙️ Settings & Logs**)*.
+4. Add any `VLESS` / `VMess` / `Trojan` / `Shadowsocks` link or subscription URL and click **Use Public**.
+
+---
+
+## 📦 Creating a GitHub Release
+
+This repository includes [`.github/workflows/release.yml`](.github/workflows/release.yml). To publish a new release automatically:
+
+```bash
+git tag v1.0.0
+git push origin v1.0.0
+```
 
 ### Shared LAN Proxy Ports
 Any device on your LAN (`OpenWrt 5GH`, `OpenWrt-2.4`, or primary router) can use:

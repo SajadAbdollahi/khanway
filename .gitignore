@@ -3,6 +3,7 @@
 *.tmp
 *.ipk
 .DS_Store
+dist/
 profiles.json
 config.json
 st_sessions/
