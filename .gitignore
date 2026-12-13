@@ -1,0 +1,8 @@
+*.bak
+*.log
+*.tmp
+*.ipk
+.DS_Store
+profiles.json
+config.json
+st_sessions/

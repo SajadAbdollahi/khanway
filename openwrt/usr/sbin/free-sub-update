@@ -1,0 +1,14 @@
+#!/bin/sh
+lua -e '
+local j = require("luci.jsonc")
+local f = io.open("/etc/v2ray-free/profiles.json", "r")
+if not f then os.exit(0) end
+local s = j.parse(f:read("*a") or "{}")
+f:close()
+if not s or type(s.subscriptions) ~= "table" then os.exit(0) end
+for _, sub in ipairs(s.subscriptions) do
+    local body = j.stringify({ id = sub.id })
+    os.execute(string.format("curl -fsS --max-time 20 -H '\''Content-Type: application/json'\'' -d '\''%s'\'' '\''http://127.0.0.1:8888/cgi-bin/api?action=sub_update'\'' >/dev/null 2>&1", body:gsub("'\''", "'\''\\'\'''\''")))
+end
+'
+logger -t free-sub-update "Refreshed all saved subscriptions"

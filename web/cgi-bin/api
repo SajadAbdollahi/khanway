@@ -1,0 +1,1193 @@
+#!/usr/bin/lua
+local json = require("luci.jsonc")
+
+local PROFILES_FILE = "/etc/v2ray-free/profiles.json"
+local CONFIG_FILE   = "/etc/v2ray-free/config.json"
+
+local function send_json(tbl, code)
+    io.write("Status: " .. (code or "200 OK") .. "\r\n")
+    io.write("Content-Type: application/json; charset=utf-8\r\n")
+    io.write("Cache-Control: no-store\r\n\r\n")
+    io.write(json.stringify(tbl))
+end
+
+local function read_file(path)
+    local f = io.open(path, "r")
+    if not f then return nil end
+    local d = f:read("*a")
+    f:close()
+    return d
+end
+
+local function write_file(path, data)
+    local f = io.open(path, "w")
+    if not f then return false end
+    f:write(data)
+    f:close()
+    return true
+end
+
+local function b64decode(s)
+    s = (s or ""):gsub("%s+", ""):gsub("-", "+"):gsub("_", "/")
+    local pad = #s % 4
+    if pad > 0 then s = s .. string.rep("=", 4 - pad) end
+    local tmp = os.tmpname()
+    write_file(tmp, s)
+    local p = io.popen("base64 -d " .. tmp .. " 2>/dev/null")
+    local out = p:read("*a")
+    p:close()
+    os.remove(tmp)
+    return out
+end
+
+local function urldecode(s)
+    if not s then return "" end
+    s = s:gsub("+", " ")
+    return s:gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end)
+end
+
+local function parse_query(q)
+    local t = {}
+    if not q or q == "" then return t end
+    for pair in q:gmatch("[^&]+") do
+        local k, v = pair:match("^([^=]+)=?(.*)$")
+        if k then t[urldecode(k)] = urldecode(v) end
+    end
+    return t
+end
+
+local function shell_quote(s)
+    return "'" .. tostring(s):gsub("'", "'\\''") .. "'"
+end
+
+local function unique_id(idx)
+    local f = io.open("/dev/urandom", "rb")
+    local b = f and f:read(4) or nil
+    if f then f:close() end
+    local hex = ""
+    if b and #b == 4 then
+        hex = string.format("%02x%02x%02x%02x", b:byte(1,4))
+    else
+        hex = tostring(math.random(100000, 999999))
+    end
+    return tostring(os.time()) .. "_" .. hex .. "_" .. tostring(idx or 0)
+end
+
+local function load_store()
+    local raw = read_file(PROFILES_FILE)
+    if raw and raw ~= "" then
+        local data = json.parse(raw)
+        if type(data) == "table" and type(data.profiles) == "table" then
+            if data.iran_bypass == nil then data.iran_bypass = true end
+            if data.auto_switch == nil then data.auto_switch = true end
+            if data.adblock == nil then data.adblock = true end
+            if data.multi_balance == nil then data.multi_balance = true end
+            if data.panel_pass == nil then data.panel_pass = "admin" end
+            if type(data.subscriptions) ~= "table" then data.subscriptions = {} end
+            if type(data.client_pins) ~= "table" then data.client_pins = {} end
+            if type(data.client_names) ~= "table" then data.client_names = {} end
+            if type(data.blocked_macs) ~= "table" then data.blocked_macs = {} end
+            return data
+        end
+    end
+    return { active_id = nil, iran_bypass = true, auto_switch = true, adblock = true, multi_balance = true, panel_pass = "admin", subscriptions = {}, client_pins = {}, client_names = {}, blocked_macs = {}, profiles = {} }
+end
+
+local function save_store(store)
+    return write_file(PROFILES_FILE, json.stringify(store, true))
+end
+
+local function parse_uri_to_outbound(uri, tag)
+    uri = uri:gsub("^%s+", ""):gsub("%s+$", "")
+    local remark = uri:match("#(.*)$")
+    if remark then remark = urldecode(remark) end
+    local main = uri:gsub("#.*$", "")
+    local scheme, rest = main:match("^([%w]+)://(.+)$")
+    if not scheme then return nil, "Invalid URI format" end
+    scheme = scheme:lower()
+
+    local meta = { protocol = scheme:upper(), transport = "tcp", host = "", port = 0, name = remark }
+
+    if scheme == "ss" then
+        local userinfo, hostport = rest:match("^([^@]+)@(.+)$")
+        if not userinfo then
+            local dec = b64decode(rest)
+            userinfo, hostport = dec:match("^([^@]+)@(.+)$")
+        else
+            local dec = b64decode(userinfo)
+            if dec and dec:find(":") then userinfo = dec end
+        end
+        if not userinfo or not hostport then return nil, "Invalid ss:// URI" end
+        local method, password = userinfo:match("^([^:]+):(.+)$")
+        local host, port = hostport:match("^([^:/?]+):(%d+)")
+        if not method or not password or not host or not port then return nil, "Invalid ss:// fields" end
+        meta.protocol = "Shadowsocks"
+        meta.transport = method
+        meta.host = host
+        meta.port = tonumber(port)
+        meta.name = (remark and remark ~= "") and remark or (host .. ":" .. port)
+        return {
+            tag = tag or "proxy",
+            protocol = "shadowsocks",
+            settings = { servers = {{ address = host, port = tonumber(port), method = method, password = password }} },
+            streamSettings = { sockopt = { mark = 255 } }
+        }, meta
+
+    elseif scheme == "vless" or scheme == "trojan" then
+        local cred, after_at = rest:match("^([^@]+)@(.+)$")
+        if not cred or not after_at then return nil, "Invalid " .. scheme .. ":// URI" end
+        local hostport, qstr = after_at:match("^([^?]+)%??(.*)$")
+        local host, port = hostport:match("^([^:]+):(%d+)$")
+        if not host or not port then return nil, "Invalid host:port" end
+        local q = parse_query(qstr)
+
+        local net = q["type"] or "tcp"
+        local sec = q["security"] or (scheme == "trojan" and "tls" or "none")
+        local fp  = q["fp"] or "chrome"
+        local sni = (q["sni"] and q["sni"] ~= "") and q["sni"] or ((q["peer"] and q["peer"] ~= "") and q["peer"] or host)
+
+        local stream = { network = net, security = sec, sockopt = { mark = 255 } }
+        if sec == "tls" then
+            local tls_s = { serverName = sni, fingerprint = fp }
+            if q["allowInsecure"] == "1" or q["insecure"] == "1" then tls_s.allowInsecure = true end
+            if q["alpn"] and q["alpn"] ~= "" then
+                local alpn = {}
+                for a in q["alpn"]:gmatch("[^,]+") do table.insert(alpn, a) end
+                tls_s.alpn = alpn
+            end
+            if q["pcs"] and q["pcs"] ~= "" then tls_s.pinnedPeerCertSha256 = q["pcs"] end
+            stream.tlsSettings = tls_s
+        elseif sec == "reality" then
+            local real_s = {
+                serverName = sni,
+                fingerprint = fp,
+                publicKey = q["pbk"] or "",
+                shortId = q["sid"] or "",
+                spiderX = q["spx"] or "/"
+            }
+            if q["pqv"] and q["pqv"] ~= "" then real_s.mldsa65Verify = q["pqv"] end
+            stream.realitySettings = real_s
+        end
+
+        if net == "ws" then
+            stream.wsSettings = { path = q["path"] or "/", host = q["host"] or sni }
+        elseif net == "httpupgrade" then
+            stream.httpupgradeSettings = { path = q["path"] or "/", host = q["host"] or sni }
+        elseif net == "grpc" then
+            stream.grpcSettings = { serviceName = q["serviceName"] or "" }
+        elseif net == "xhttp" then
+            local xh = { path = q["path"] or "/", mode = q["mode"] or "auto" }
+            if q["host"] and q["host"] ~= "" then xh.host = q["host"] end
+            if q["extra"] and q["extra"] ~= "" then
+                local ex = json.parse(q["extra"])
+                if ex then xh.extra = ex end
+            end
+            stream.xhttpSettings = xh
+        end
+
+        meta.protocol = scheme:upper()
+        meta.transport = net .. (sec ~= "none" and ("+" .. sec) or "")
+        meta.host = host
+        meta.port = tonumber(port)
+        meta.name = (remark and remark ~= "") and remark or (host .. ":" .. port)
+
+        if scheme == "vless" then
+            local user = { id = cred, encryption = q["encryption"] or "none" }
+            if q["flow"] and q["flow"] ~= "" then user.flow = q["flow"] end
+            return {
+                tag = tag or "proxy",
+                protocol = "vless",
+                settings = { vnext = {{ address = host, port = tonumber(port), users = { user } }} },
+                streamSettings = stream
+            }, meta
+        else
+            return {
+                tag = tag or "proxy",
+                protocol = "trojan",
+                settings = { servers = {{ address = host, port = tonumber(port), password = cred }} },
+                streamSettings = stream
+            }, meta
+        end
+
+    elseif scheme == "vmess" then
+        local dec = b64decode(rest)
+        local v = json.parse(dec)
+        if not v or not v.add or not v.port or not v.id then return nil, "Invalid vmess:// URI" end
+        local net = v.net or "tcp"
+        local sec = (v.tls == "tls") and "tls" or "none"
+        local sni = (v.sni and v.sni ~= "") and v.sni or ((v.host and v.host ~= "") and v.host or v.add)
+        local stream = { network = net, security = sec, sockopt = { mark = 255 } }
+        if sec == "tls" then
+            stream.tlsSettings = { serverName = sni }
+        end
+        if net == "ws" then
+            stream.wsSettings = { path = v.path or "/", host = v.host or sni }
+        elseif net == "grpc" then
+            stream.grpcSettings = { serviceName = v.path or "" }
+        end
+        meta.protocol = "VMess"
+        meta.transport = net .. (sec ~= "none" and ("+" .. sec) or "")
+        meta.host = v.add
+        meta.port = tonumber(v.port)
+        meta.name = (v.ps and v.ps ~= "") and v.ps or ((remark and remark ~= "") and remark or (v.add .. ":" .. v.port))
+        return {
+            tag = tag or "proxy",
+            protocol = "vmess",
+            settings = { vnext = {{ address = v.add, port = tonumber(v.port), users = {{ id = v.id, alterId = tonumber(v.aid or 0), security = v.scy or "auto" }} }} },
+            streamSettings = stream
+        }, meta
+    end
+
+    return nil, "Unsupported protocol: " .. scheme
+end
+
+local function get_mac_ip_map()
+    local mac_info = {}
+    local lf = read_file("/tmp/dhcp.leases") or ""
+    for line in lf:gmatch("[^\r\n]+") do
+        local _, mac, ip, host = line:match("^(%S+)%s+(%S+)%s+(%S+)%s+(%S+)")
+        if mac and ip then
+            mac_info[mac:lower()] = { ip = ip, host = (host ~= "*" and host or "") }
+        end
+    end
+    local np = io.popen("ip neigh 2>/dev/null")
+    local nraw = np:read("*a") or ""
+    np:close()
+    for line in nraw:gmatch("[^\r\n]+") do
+        local ip, mac = line:match("^(%d+%.%d+%.%d+%.%d+)%s+dev%s+%S+%s+lladdr%s+(%x%x:%x%x:%x%x:%x%x:%x%x:%x%x)")
+        if ip and mac then
+            local m = mac:lower()
+            if not mac_info[m] then mac_info[m] = { ip = ip, host = "" } end
+            if mac_info[m].ip == "" then mac_info[m].ip = ip end
+        end
+    end
+    return mac_info
+end
+
+local function profile_to_outbound(profile, tag)
+    local ob, err
+    if type(profile.outbound) == "table" then
+        ob = json.parse(json.stringify(profile.outbound))
+        ob.tag = tag
+    else
+        ob, err = parse_uri_to_outbound(profile.uri, tag)
+    end
+    if not ob then return nil, err end
+    if type(ob.streamSettings) ~= "table" then ob.streamSettings = {} end
+    if type(ob.streamSettings.sockopt) ~= "table" then ob.streamSettings.sockopt = {} end
+    ob.streamSettings.sockopt.mark = 255
+    ob.streamSettings.sockopt.tcpNoDelay = true
+    ob.streamSettings.sockopt.tcpKeepAliveInterval = 15
+    ob.streamSettings.sockopt.tcpKeepAliveIdle = 60
+    return ob
+end
+
+local function build_full_config(store, active_profile)
+    local outbounds = {}
+    local main_ob, err = profile_to_outbound(active_profile, "pub_1")
+    if not main_ob then return nil, err end
+    table.insert(outbounds, main_ob)
+
+    local pub_count = 1
+    if store.multi_balance then
+        local extras = {}
+        for _, pr in ipairs(store.profiles) do
+            if pr.enabled and not pr.special and pr.id ~= active_profile.id and pr.last_test and pr.last_test.ok and (tonumber(pr.last_test.speed_mbps) or 0) > 0 then
+                table.insert(extras, pr)
+            end
+        end
+        table.sort(extras, function(a, b) return (tonumber(a.last_test.speed_mbps) or 0) > (tonumber(b.last_test.speed_mbps) or 0) end)
+        for i = 1, math.min(#extras, 2) do
+            local eob = profile_to_outbound(extras[i], "pub_" .. tostring(i + 1))
+            if eob then
+                table.insert(outbounds, eob)
+                pub_count = pub_count + 1
+            end
+        end
+    end
+
+    table.insert(outbounds, { tag = "direct", protocol = "freedom", streamSettings = { sockopt = { mark = 255, domainStrategy = "UseIPv4", tcpNoDelay = true } } })
+    table.insert(outbounds, { tag = "block", protocol = "blackhole" })
+
+    local rules = {}
+    if store.adblock then
+        table.insert(rules, { type = "field", domain = { "geosite:category-ads-all" }, outboundTag = "block" })
+    end
+    if store.iran_bypass then
+        table.insert(rules, { type = "field", ip = { "geoip:private", "geoip:ir" }, outboundTag = "direct" })
+        table.insert(rules, { type = "field", domain = { "geosite:ir", "ext:iran.dat:ir", "regexp:.*\\.ir$" }, outboundTag = "direct" })
+    else
+        table.insert(rules, { type = "field", ip = { "geoip:private" }, outboundTag = "direct" })
+    end
+
+    local mac_map = get_mac_ip_map()
+    local added_tags = {}
+    for mac, pid in pairs(store.client_pins or {}) do
+        local info = mac_map[mac:lower()]
+        local cip = info and info.ip or nil
+        if cip and cip ~= "" then
+            local pprof = nil
+            for _, pr in ipairs(store.profiles) do
+                if pr.id == pid and pr.enabled then pprof = pr break end
+            end
+            if pprof then
+                local tag = "pin_" .. pid:gsub("[^%w_]", "_")
+                if not added_tags[tag] then
+                    local pob = profile_to_outbound(pprof, tag)
+                    if pob then
+                        table.insert(outbounds, pob)
+                        added_tags[tag] = true
+                    end
+                end
+                if added_tags[tag] then
+                    table.insert(rules, { type = "field", source = { cip }, outboundTag = tag })
+                end
+            end
+        end
+    end
+
+    table.insert(rules, { type = "field", inboundTag = { "api" }, outboundTag = "api" })
+    local routing_obj = { domainStrategy = "IPIfNonMatch", rules = rules }
+    local observatory_obj = nil
+    if pub_count > 1 then
+        table.insert(rules, { type = "field", network = "tcp,udp", balancerTag = "pub_bal" })
+        routing_obj.balancers = {{
+            tag = "pub_bal",
+            selector = { "pub_" },
+            strategy = { type = "leastLoad" },
+            fallbackTag = "pub_1"
+        }}
+        observatory_obj = {
+            subjectSelector = { "pub_" },
+            probeURL = "https://www.gstatic.com/generate_204",
+            probeInterval = "45s",
+            enableConcurrency = true
+        }
+    else
+        table.insert(rules, { type = "field", network = "tcp,udp", outboundTag = "pub_1" })
+    end
+
+    local cfg = {
+        log = { loglevel = "warning" },
+        stats = {},
+        api = { tag = "api", services = { "StatsService" } },
+        policy = { system = { statsOutboundUplink = true, statsOutboundDownlink = true } },
+        inbounds = {
+            {
+                tag = "tproxy-in",
+                port = 12345,
+                listen = "0.0.0.0",
+                protocol = "dokodemo-door",
+                settings = { network = "tcp,udp", followRedirect = true },
+                streamSettings = { sockopt = { tproxy = "tproxy" } },
+                sniffing = { enabled = true, destOverride = { "http", "tls", "quic" } }
+            },
+            {
+                tag = "socks-lan",
+                port = 10808,
+                listen = "0.0.0.0",
+                protocol = "socks",
+                settings = { auth = "noauth", udp = true },
+                sniffing = { enabled = true, destOverride = { "http", "tls", "quic" } }
+            },
+            {
+                tag = "http-lan",
+                port = 10809,
+                listen = "0.0.0.0",
+                protocol = "http",
+                sniffing = { enabled = true, destOverride = { "http", "tls", "quic" } }
+            },
+            {
+                tag = "api",
+                port = 10085,
+                listen = "127.0.0.1",
+                protocol = "dokodemo-door",
+                settings = { address = "127.0.0.1" }
+            }
+        },
+        outbounds = outbounds,
+        routing = routing_obj
+    }
+    if observatory_obj then cfg.observatory = observatory_obj end
+    return cfg
+end
+
+local function extract_json_profiles(sub_text, sub_id)
+    local parsed = json.parse(sub_text)
+    if type(parsed) ~= "table" then return nil end
+    local items = (#parsed > 0) and parsed or { parsed }
+    local out_list = {}
+    for idx, item in ipairs(items) do
+        if type(item) == "table" and type(item.outbounds) == "table" and #item.outbounds > 0 then
+            local ob = nil
+            for _, o in ipairs(item.outbounds) do
+                if type(o) == "table" and o.protocol and o.protocol ~= "freedom" and o.protocol ~= "blackhole" and o.protocol ~= "dns" then
+                    ob = o
+                    break
+                end
+            end
+            if ob then
+                ob.tag = "proxy"
+                if type(ob.streamSettings) ~= "table" then ob.streamSettings = {} end
+                if type(ob.streamSettings.sockopt) ~= "table" then ob.streamSettings.sockopt = {} end
+                ob.streamSettings.sockopt.mark = 255
+
+                local host, port = "", 0
+                if ob.settings and type(ob.settings.vnext) == "table" and ob.settings.vnext[1] then
+                    host = ob.settings.vnext[1].address or ""
+                    port = tonumber(ob.settings.vnext[1].port or 0) or 0
+                elseif ob.settings and type(ob.settings.servers) == "table" and ob.settings.servers[1] then
+                    host = ob.settings.servers[1].address or ""
+                    port = tonumber(ob.settings.servers[1].port or 0) or 0
+                end
+                local net = (ob.streamSettings and ob.streamSettings.network) or "tcp"
+                local sec = (ob.streamSettings and ob.streamSettings.security) or "none"
+                local tr = net .. (sec ~= "none" and ("+" .. sec) or "")
+                local rname = (item.remarks and item.remarks ~= "") and item.remarks or (host .. ":" .. tostring(port))
+
+                table.insert(out_list, {
+                    id = unique_id(idx),
+                    sub_id = sub_id,
+                    name = rname,
+                    protocol = tostring(ob.protocol):upper(),
+                    transport = tr,
+                    host = host,
+                    port = port,
+                    enabled = true,
+                    outbound = ob,
+                    uri = ""
+                })
+            end
+        end
+    end
+    return out_list
+end
+
+local function apply_profile(profile, store)
+    local cfg, err = build_full_config(store, profile)
+    if not cfg then return false, err end
+    local tmp = "/tmp/xray_validate.json"
+    local cfg_str = json.stringify(cfg, true):gsub('"stats"%s*:%s*%[%s*%]', '"stats": {}')
+    write_file(tmp, cfg_str)
+    local rc = os.execute("XRAY_LOCATION_ASSET=/usr/share/xray /usr/bin/xray -test -c " .. tmp .. " >/dev/null 2>&1")
+    if rc ~= 0 then
+        os.remove(tmp)
+        return false, "Xray config validation failed"
+    end
+    os.execute("rm -f /tmp/free_vpn_paused")
+    os.execute("mv " .. tmp .. " " .. CONFIG_FILE)
+    os.execute("/etc/init.d/v2ray-free restart >/dev/null 2>&1")
+    return true
+end
+
+local function get_free_clients()
+    local p = io.popen("iw dev phy0-ap1 station dump 2>/dev/null | grep -c '^Station ' || echo 0")
+    local cnt = tonumber(p:read("*a") or "0") or 0
+    p:close()
+    return cnt
+end
+
+local function is_running(pat)
+    return os.execute("pgrep -f " .. shell_quote(pat) .. " >/dev/null 2>&1") == 0
+end
+
+local function get_status(store)
+    local slim = {}
+    for _, p in ipairs(store.profiles) do
+        table.insert(slim, {
+            id = p.id,
+            sub_id = p.sub_id,
+            name = p.name,
+            protocol = p.protocol,
+            transport = p.transport,
+            host = p.host,
+            port = p.port,
+            enabled = p.enabled,
+            special = (p.special == true),
+            last_test = p.last_test
+        })
+    end
+    local load1 = (read_file("/proc/loadavg") or "0"):match("^([%d%.]+)") or "0"
+    return {
+        ok = true,
+        xray_running = is_running("/etc/v2ray-free/config.json"),
+        watch_running = is_running("/usr/sbin/free-vpn-watch"),
+        watchdog_running = is_running("/usr/sbin/sajad-watchdog"),
+        load1 = load1,
+        manually_paused = (read_file("/tmp/free_vpn_paused") ~= nil),
+        free_clients = get_free_clients(),
+        active_id = store.active_id,
+        iran_bypass = store.iran_bypass,
+        auto_switch = store.auto_switch,
+        adblock = store.adblock,
+        multi_balance = store.multi_balance,
+        auth_enabled = (store.panel_pass ~= nil and store.panel_pass ~= ""),
+        subscriptions = store.subscriptions,
+        client_pins = store.client_pins,
+        profiles = slim
+    }
+end
+
+local function detect_device_type(host, mac)
+    local h = (host or ""):lower()
+    if h:find("iphone") then return "📱 iPhone (iOS)"
+    elseif h:find("ipad") then return "📱 iPad (iPadOS)"
+    elseif h:find("macbook") or h:find("imac") or h:find("mac") then return "💻 Mac (macOS)"
+    elseif h:find("watch") or h:find("apple") then return "⌚ Apple Device"
+    elseif h:find("galaxy") or h:find("samsung") or h:find("pixel") or h:find("xiaomi") or h:find("redmi") or h:find("poco") or h:find("oneplus") or h:find("huawei") or h:find("honor") or h:find("android") then return "📱 Android"
+    elseif h:find("desktop") or h:find("laptop") or h:find("windows") then return "🖥️ Windows PC"
+    elseif h:find("tv") or h:find("tuya") or h:find("esp") or h:find("bulb") or h:find("smart") then return "📺 Smart TV / IoT"
+    end
+    local second = (mac or ""):sub(2, 2):lower()
+    if second == "2" or second == "6" or second == "a" or second == "e" then
+        return "📱 Mobile / Private MAC"
+    end
+    return "💻 Device"
+end
+
+local function get_xray_stats()
+    local tun_dl, tun_ul, dir_dl, dir_ul = 0, 0, 0, 0
+    if not is_running("/etc/v2ray-free/config.json") then
+        return tun_dl, tun_ul, dir_dl, dir_ul
+    end
+    if is_running("xray api statsquery") then
+        local cached = read_file("/tmp/xray_stats.cache")
+        if cached then
+            local c = json.parse(cached)
+            if type(c) == "table" then return c[1] or 0, c[2] or 0, c[3] or 0, c[4] or 0 end
+        end
+        return tun_dl, tun_ul, dir_dl, dir_ul
+    end
+    local p = io.popen("timeout 2 /usr/bin/xray api statsquery --server=127.0.0.1:10085 -pattern 'outbound' 2>/dev/null")
+    local raw = p:read("*a") or ""
+    p:close()
+    local parsed = json.parse(raw)
+    if type(parsed) == "table" and type(parsed.stat) == "table" then
+        for _, s in ipairs(parsed.stat) do
+            local name = s.name or ""
+            local val = tonumber(s.value or 0) or 0
+            if name == "outbound>>>direct>>>traffic>>>downlink" then
+                dir_dl = dir_dl + val
+            elseif name == "outbound>>>direct>>>traffic>>>uplink" then
+                dir_ul = dir_ul + val
+            elseif name:match("^outbound>>>proxy>>>traffic>>>downlink$") or name:match("^outbound>>>pub_.*>>>traffic>>>downlink$") or name:match("^outbound>>>pin_.*>>>traffic>>>downlink$") then
+                tun_dl = tun_dl + val
+            elseif name:match("^outbound>>>proxy>>>traffic>>>uplink$") or name:match("^outbound>>>pub_.*>>>traffic>>>uplink$") or name:match("^outbound>>>pin_.*>>>traffic>>>uplink$") then
+                tun_ul = tun_ul + val
+            end
+        end
+    end
+    write_file("/tmp/xray_stats.cache", json.stringify({ tun_dl, tun_ul, dir_dl, dir_ul }))
+    return tun_dl, tun_ul, dir_dl, dir_ul
+end
+
+local qs = parse_query(os.getenv("QUERY_STRING") or "")
+local action = qs.action or "status"
+local method = os.getenv("REQUEST_METHOD") or "GET"
+
+local body = {}
+if method == "POST" then
+    local len = tonumber(os.getenv("CONTENT_LENGTH") or "0") or 0
+    if len > 0 then
+        local raw = io.read(len)
+        body = json.parse(raw or "{}") or {}
+    end
+end
+
+math.randomseed(os.time())
+local store = load_store()
+
+local function check_auth()
+    if not store.panel_pass or store.panel_pass == "" then return true end
+    local remote = os.getenv("REMOTE_ADDR") or ""
+    if remote == "127.0.0.1" or remote == "::1" or remote == "" then return true end
+    local tok = os.getenv("HTTP_X_AUTH_TOKEN") or qs.token or ""
+    if tok == "" or not tok:match("^[%w_]+$") then return false end
+    return read_file("/tmp/st_sessions/" .. tok) ~= nil
+end
+
+if action == "login" then
+    if not store.panel_pass or store.panel_pass == "" or body.password == store.panel_pass then
+        local tok = unique_id(1)
+        os.execute("mkdir -p /tmp/st_sessions")
+        write_file("/tmp/st_sessions/" .. tok, tostring(os.time()))
+        return send_json({ ok = true, token = tok })
+    else
+        return send_json({ ok = false, error = "Invalid password" })
+    end
+end
+
+if not check_auth() then
+    return send_json({ ok = false, auth_required = true, error = "Authentication required" })
+end
+
+if action == "status" then
+    send_json(get_status(store))
+
+elseif action == "sub_add" then
+    local url = (body.url or ""):gsub("^%s+", ""):gsub("%s+$", "")
+    local sname = (body.name or ""):gsub("^%s+", ""):gsub("%s+$", "")
+    if not url:match("^https?://") then return send_json({ ok = false, error = "Valid http(s):// URL required" }) end
+    local p = io.popen("curl -fsSLk --max-time 15 -A 'v2rayN/6.0' " .. shell_quote(url) .. " 2>/dev/null")
+    local sub = p:read("*a") or ""
+    p:close()
+    if sub == "" then return send_json({ ok = false, error = "Failed to fetch subscription" }) end
+    if not sub:find("://") and not sub:match("^%s*[%[{]") then
+        local dec = b64decode(sub)
+        if dec and (dec:find("://") or dec:match("^%s*[%[{]")) then sub = dec end
+    end
+    local sub_id = "sub_" .. unique_id(0)
+    if sname == "" then sname = url:match("^https?://([^/]+)") or "Subscription" end
+    table.insert(store.subscriptions, { id = sub_id, name = sname, url = url, updated = os.date("%Y-%m-%d %H:%M") })
+
+    local added = 0
+    local json_profs = sub:match("^%s*[%[{]") and extract_json_profiles(sub, sub_id) or nil
+    if json_profs and #json_profs > 0 then
+        for _, pr in ipairs(json_profs) do
+            table.insert(store.profiles, pr)
+            added = added + 1
+        end
+    else
+        local idx = 0
+        for line in sub:gmatch("[^\r\n]+") do
+            line = line:gsub("^%s+", ""):gsub("%s+$", "")
+            if line ~= "" then
+                idx = idx + 1
+                local out, meta = parse_uri_to_outbound(line, "proxy")
+                if out then
+                    table.insert(store.profiles, {
+                        id = unique_id(idx),
+                        sub_id = sub_id,
+                        name = meta.name,
+                        protocol = meta.protocol,
+                        transport = meta.transport,
+                        host = meta.host,
+                        port = meta.port,
+                        enabled = true,
+                        uri = line
+                    })
+                    added = added + 1
+                end
+            end
+        end
+    end
+    save_store(store)
+    local res = get_status(store)
+    res.added = added
+    send_json(res)
+
+elseif action == "sub_update" then
+    local sub_id = body.id
+    local sub_obj = nil
+    for _, s in ipairs(store.subscriptions) do
+        if s.id == sub_id then sub_obj = s break end
+    end
+    if not sub_obj then return send_json({ ok = false, error = "Subscription not found" }) end
+    local p = io.popen("curl -fsSLk --max-time 15 -A 'v2rayN/6.0' " .. shell_quote(sub_obj.url) .. " 2>/dev/null")
+    local sub = p:read("*a") or ""
+    p:close()
+    if sub == "" then return send_json({ ok = false, error = "Failed to fetch subscription" }) end
+    if not sub:find("://") and not sub:match("^%s*[%[{]") then
+        local dec = b64decode(sub)
+        if dec and (dec:find("://") or dec:match("^%s*[%[{]")) then sub = dec end
+    end
+    local kept = {}
+    for _, pr in ipairs(store.profiles) do
+        if pr.sub_id ~= sub_id then table.insert(kept, pr) end
+    end
+    local added = 0
+    local json_profs = sub:match("^%s*[%[{]") and extract_json_profiles(sub, sub_id) or nil
+    if json_profs and #json_profs > 0 then
+        for _, pr in ipairs(json_profs) do
+            table.insert(kept, pr)
+            added = added + 1
+        end
+    else
+        local idx = 0
+        for line in sub:gmatch("[^\r\n]+") do
+            line = line:gsub("^%s+", ""):gsub("%s+$", "")
+            if line ~= "" then
+                idx = idx + 1
+                local out, meta = parse_uri_to_outbound(line, "proxy")
+                if out then
+                    table.insert(kept, {
+                        id = unique_id(idx),
+                        sub_id = sub_id,
+                        name = meta.name,
+                        protocol = meta.protocol,
+                        transport = meta.transport,
+                        host = meta.host,
+                        port = meta.port,
+                        enabled = true,
+                        uri = line
+                    })
+                    added = added + 1
+                end
+            end
+        end
+    end
+    store.profiles = kept
+    sub_obj.updated = os.date("%Y-%m-%d %H:%M")
+    save_store(store)
+    local res = get_status(store)
+    res.added = added
+    send_json(res)
+
+elseif action == "sub_delete" then
+    local sub_id = body.id
+    local subs = {}
+    for _, s in ipairs(store.subscriptions) do
+        if s.id ~= sub_id then table.insert(subs, s) end
+    end
+    store.subscriptions = subs
+    local kept = {}
+    for _, pr in ipairs(store.profiles) do
+        if pr.sub_id ~= sub_id then
+            table.insert(kept, pr)
+        elseif store.active_id == pr.id then
+            store.active_id = nil
+            os.execute("/etc/init.d/v2ray-free stop >/dev/null 2>&1")
+        end
+    end
+    store.profiles = kept
+    save_store(store)
+    send_json(get_status(store))
+
+elseif action == "add" then
+    local inp = (body.input or ""):gsub("^%s+", ""):gsub("%s+$", "")
+    if inp == "" then return send_json({ ok = false, error = "Empty input" }) end
+
+    local lines = {}
+    if inp:match("^https?://") then
+        local p = io.popen("curl -fsSL --max-time 12 " .. shell_quote(inp) .. " 2>/dev/null")
+        local sub = p:read("*a") or ""
+        p:close()
+        if sub == "" then return send_json({ ok = false, error = "Failed to fetch subscription URL" }) end
+        if not sub:find("://") then
+            local dec = b64decode(sub)
+            if dec and dec:find("://") then sub = dec end
+        end
+        for line in sub:gmatch("[^\r\n]+") do table.insert(lines, line) end
+    else
+        for line in inp:gmatch("[^\r\n]+") do table.insert(lines, line) end
+    end
+
+    local added = 0
+    local errors = {}
+    for idx, line in ipairs(lines) do
+        line = line:gsub("^%s+", ""):gsub("%s+$", "")
+        if line ~= "" then
+            local out, meta_or_err = parse_uri_to_outbound(line, "proxy")
+            if out then
+                local id = unique_id(idx)
+                local custom_name = (body.name and body.name ~= "" and #lines == 1) and body.name or meta_or_err.name
+                table.insert(store.profiles, {
+                    id = id,
+                    name = custom_name,
+                    protocol = meta_or_err.protocol,
+                    transport = meta_or_err.transport,
+                    host = meta_or_err.host,
+                    port = meta_or_err.port,
+                    enabled = true,
+                    uri = line
+                })
+                added = added + 1
+            else
+                table.insert(errors, tostring(meta_or_err))
+            end
+        end
+    end
+    save_store(store)
+    local res = get_status(store)
+    res.added = added
+    res.errors = errors
+    send_json(res)
+
+elseif action == "activate" then
+    local id = body.id
+    local found = nil
+    for _, p in ipairs(store.profiles) do
+        if p.id == id then found = p break end
+    end
+    if not found then return send_json({ ok = false, error = "Profile not found" }) end
+    found.enabled = true
+    store.active_id = id
+    save_store(store)
+    local ok, err = apply_profile(found, store)
+    if not ok then return send_json({ ok = false, error = err }) end
+    send_json(get_status(store))
+
+elseif action == "toggle" then
+    local id = body.id
+    local found = nil
+    for _, p in ipairs(store.profiles) do
+        if p.id == id then found = p break end
+    end
+    if not found then return send_json({ ok = false, error = "Profile not found" }) end
+    found.enabled = not found.enabled
+    if not found.enabled and store.active_id == id then
+        write_file("/tmp/free_vpn_paused", "1")
+        os.execute("/etc/init.d/v2ray-free stop >/dev/null 2>&1")
+    elseif found.enabled and store.active_id == id then
+        os.execute("rm -f /tmp/free_vpn_paused")
+        apply_profile(found, store)
+    end
+    save_store(store)
+    send_json(get_status(store))
+
+elseif action == "toggle_special" then
+    local id = body.id
+    local found = nil
+    for _, p in ipairs(store.profiles) do
+        if p.id == id then found = p break end
+    end
+    if not found then return send_json({ ok = false, error = "Profile not found" }) end
+    found.special = not found.special
+    save_store(store)
+    send_json(get_status(store))
+
+elseif action == "pin_client" then
+    local mac = (body.mac or ""):lower()
+    local pid = body.profile_id or ""
+    if mac == "" then return send_json({ ok = false, error = "Missing MAC" }) end
+    if pid == "" then
+        store.client_pins[mac] = nil
+    else
+        store.client_pins[mac] = pid
+    end
+    save_store(store)
+    local active_prof = nil
+    for _, p in ipairs(store.profiles) do
+        if p.id == store.active_id then active_prof = p break end
+    end
+    if active_prof then
+        local ok, err = apply_profile(active_prof, store)
+        if not ok then return send_json({ ok = false, error = err }) end
+    end
+    send_json({ ok = true, client_pins = store.client_pins })
+
+elseif action == "delete" then
+    local id = body.id
+    local new_list = {}
+    for _, p in ipairs(store.profiles) do
+        if p.id ~= id then table.insert(new_list, p) end
+    end
+    store.profiles = new_list
+    if store.active_id == id then
+        store.active_id = nil
+        os.execute("/etc/init.d/v2ray-free stop >/dev/null 2>&1")
+    end
+    save_store(store)
+    send_json(get_status(store))
+
+elseif action == "service" then
+    local cmd = body.cmd
+    if cmd == "start" then
+        os.execute("rm -f /tmp/free_vpn_paused")
+        os.execute("/etc/init.d/v2ray-free start >/dev/null 2>&1")
+    elseif cmd == "stop" then
+        write_file("/tmp/free_vpn_paused", "1")
+        os.execute("/etc/init.d/v2ray-free stop >/dev/null 2>&1")
+    elseif cmd == "restart" then
+        os.execute("rm -f /tmp/free_vpn_paused")
+        os.execute("/etc/init.d/v2ray-free restart >/dev/null 2>&1")
+    elseif cmd == "watch_toggle" then
+        if is_running("/usr/sbin/free-vpn-watch") then
+            os.execute("/etc/init.d/free-vpn-watch stop >/dev/null 2>&1; /etc/init.d/free-vpn-watch disable >/dev/null 2>&1")
+        else
+            os.execute("/etc/init.d/free-vpn-watch enable >/dev/null 2>&1; /etc/init.d/free-vpn-watch start >/dev/null 2>&1")
+        end
+    elseif cmd == "auto_switch_toggle" then
+        store.auto_switch = not store.auto_switch
+        save_store(store)
+    elseif cmd == "multi_balance_toggle" then
+        store.multi_balance = not store.multi_balance
+        save_store(store)
+        if store.active_id then
+            for _, p in ipairs(store.profiles) do
+                if p.id == store.active_id and p.enabled then
+                    apply_profile(p, store)
+                    break
+                end
+            end
+        end
+    elseif cmd == "adblock_toggle" then
+        store.adblock = not store.adblock
+        save_store(store)
+        if store.active_id then
+            for _, p in ipairs(store.profiles) do
+                if p.id == store.active_id and p.enabled then
+                    apply_profile(p, store)
+                    break
+                end
+            end
+        end
+    elseif cmd == "iran_bypass" then
+        store.iran_bypass = not store.iran_bypass
+        save_store(store)
+        if store.active_id then
+            for _, p in ipairs(store.profiles) do
+                if p.id == store.active_id and p.enabled then
+                    apply_profile(p, store)
+                    break
+                end
+            end
+        end
+    end
+    os.execute("sleep 1")
+    send_json(get_status(store))
+
+elseif action == "test" then
+    local id = body.id
+    local found = nil
+    for _, p in ipairs(store.profiles) do
+        if p.id == id then found = p break end
+    end
+    if not found then return send_json({ ok = false, error = "Profile not found" }) end
+    local outbound, err
+    if type(found.outbound) == "table" then
+        outbound = found.outbound
+        outbound.tag = "proxy"
+    else
+        outbound, err = parse_uri_to_outbound(found.uri, "proxy")
+    end
+    if not outbound then return send_json({ ok = false, error = err }) end
+
+    local test_cfg = {
+        log = { loglevel = "none" },
+        inbounds = {{ tag = "in", port = 10899, listen = "127.0.0.1", protocol = "socks", settings = { udp = true } }},
+        outbounds = { outbound },
+        routing = { rules = {{ type = "field", inboundTag = { "in" }, outboundTag = "proxy" }} }
+    }
+    write_file("/tmp/xray_speedtest.json", json.stringify(test_cfg))
+    local p = io.popen("pkill -f '/tmp/xray_speedtest.json' 2>/dev/null || true; /usr/bin/xray -test -c /tmp/xray_speedtest.json >/dev/null 2>&1 || { rm -f /tmp/xray_speedtest.json; exit 0; }; /usr/bin/xray run -c /tmp/xray_speedtest.json </dev/null >/dev/null 2>&1 & XPID=$!; for i in 1 2 3 4; do kill -0 $XPID 2>/dev/null || break; netstat -tln 2>/dev/null | grep -q ':10899 ' && break; sleep 1; done; curl -sS --max-time 8 -x socks5h://127.0.0.1:10899 -o /dev/null -w \"%{http_code} %{time_starttransfer} %{speed_download}\" \"https://speed.cloudflare.com/__down?bytes=500000\" 2>/dev/null; kill $XPID 2>/dev/null || true; rm -f /tmp/xray_speedtest.json")
+    local out = p:read("*a") or ""
+    p:close()
+    local code, ttfb, spd = out:match("^(%d+)%s+([%d%.]+)%s+([%d%.]+)")
+    local result
+    if code == "200" then
+        result = {
+            ok = true,
+            ttfb_ms = math.floor((tonumber(ttfb) or 0) * 1000),
+            speed_mbps = tonumber(string.format("%.2f", ((tonumber(spd) or 0) * 8) / 1000000)),
+            tested_at = os.date("%H:%M")
+        }
+    else
+        result = {
+            ok = false,
+            error = "Timeout or unreachable",
+            tested_at = os.date("%H:%M")
+        }
+    end
+    found.last_test = result
+    save_store(store)
+    send_json(result)
+
+elseif action == "clients" then
+    local mac_info = get_mac_ip_map()
+
+    local ifaces = {
+        { dev = "phy0-ap1", ssid = "free" },
+        { dev = "phy1-ap0", ssid = "OpenWrt 5GH" },
+        { dev = "phy0-ap0", ssid = "OpenWrt-2.4" }
+    }
+    local clients = {}
+    local total_dl, total_ul = 0, 0
+    for _, inf in ipairs(ifaces) do
+        local p = io.popen("iw dev " .. inf.dev .. " station dump 2>/dev/null")
+        local dump = p:read("*a") or ""
+        p:close()
+        local cur = nil
+        for line in dump:gmatch("[^\r\n]+") do
+            local mac = line:match("^Station%s+(%x%x:%x%x:%x%x:%x%x:%x%x:%x%x)")
+            if mac then
+                if cur then table.insert(clients, cur) end
+                local m = mac:lower()
+                local info = mac_info[m] or {}
+                cur = {
+                    mac = m,
+                    ip = info.ip or "-",
+                    host = (info.host and info.host ~= "") and info.host or "Unknown",
+                    ssid = inf.ssid,
+                    rx_bytes = 0,
+                    tx_bytes = 0,
+                    signal = 0,
+                    tx_rate = "-",
+                    connected_sec = 0
+                }
+            elseif cur then
+                local rx = line:match("rx bytes:%s*(%d+)")
+                local tx = line:match("tx bytes:%s*(%d+)")
+                local sig = line:match("signal:%s*([%-%d]+)")
+                local txr = line:match("tx bitrate:%s*([%d%.]+%s*MBit/s)")
+                local ct = line:match("connected time:%s*(%d+)")
+                if rx then cur.rx_bytes = tonumber(rx) or 0 end
+                if tx then cur.tx_bytes = tonumber(tx) or 0 end
+                if sig then cur.signal = tonumber(sig) or 0 end
+                if txr then cur.tx_rate = txr end
+                if ct then cur.connected_sec = tonumber(ct) or 0 end
+            end
+        end
+        if cur then table.insert(clients, cur) end
+    end
+
+    local proxy_ips = {}
+    local pp = io.popen("netstat -tn 2>/dev/null | grep -E ':(10808|10809) ' | grep ESTABLISHED")
+    local praw = pp:read("*a") or ""
+    pp:close()
+    for line in praw:gmatch("[^\r\n]+") do
+        local lport, rip = line:match(":(%d+)%s+(%d+%.%d+%.%d+%.%d+):%d+")
+        if not lport then
+            lport, rip = line:match(":(%d+)%s+::ffff:(%d+%.%d+%.%d+%.%d+):%d+")
+        end
+        if lport and rip then
+            proxy_ips[rip] = (lport == "10808") and "SOCKS5 :10808" or "HTTP :10809"
+        end
+    end
+
+    local seen_ips = {}
+    for _, c in ipairs(clients) do
+        -- From AP perspective: tx_bytes = client download, rx_bytes = client upload
+        c.dl_bytes = c.tx_bytes
+        c.ul_bytes = c.rx_bytes
+        local cname = store.client_names and store.client_names[c.mac]
+        if cname and cname ~= "" then c.host = cname end
+        c.blocked = (store.blocked_macs and store.blocked_macs[c.mac] == true) or false
+        c.device_type = detect_device_type(c.host, c.mac)
+        c.pinned_id = (store.client_pins and store.client_pins[c.mac]) or ""
+        c.using_proxy = proxy_ips[c.ip] or ""
+        if c.ip ~= "-" then seen_ips[c.ip] = true end
+        total_dl = total_dl + c.dl_bytes
+        total_ul = total_ul + c.ul_bytes
+    end
+    for rip, ptype in pairs(proxy_ips) do
+        if not seen_ips[rip] then
+            local rmac = ""
+            local rhost = "LAN / Proxy Client"
+            for m, info in pairs(mac_info) do
+                if info.ip == rip then
+                    rmac = m
+                    if info.host and info.host ~= "" then rhost = info.host end
+                    break
+                end
+            end
+            local cname = (rmac ~= "" and store.client_names and store.client_names[rmac]) or nil
+            if cname and cname ~= "" then rhost = cname end
+            table.insert(clients, {
+                mac = rmac ~= "" and rmac or rip,
+                ip = rip,
+                host = rhost,
+                ssid = "lan",
+                dl_bytes = 0,
+                ul_bytes = 0,
+                signal = 0,
+                tx_rate = ptype,
+                connected_sec = 0,
+                device_type = detect_device_type(rhost, rmac),
+                pinned_id = "",
+                blocked = false,
+                using_proxy = ptype
+            })
+        end
+    end
+    local tun_dl, tun_ul, dir_dl, dir_ul = get_xray_stats()
+    send_json({
+        ok = true,
+        count = #clients,
+        total_dl_bytes = total_dl,
+        total_ul_bytes = total_ul,
+        tunnel_dl_bytes = tun_dl,
+        tunnel_ul_bytes = tun_ul,
+        direct_dl_bytes = dir_dl,
+        direct_ul_bytes = dir_ul,
+        clients = clients
+    })
+
+elseif action == "rename_client" then
+    local mac = (body.mac or ""):lower()
+    local name = (body.name or ""):gsub("^%s+", ""):gsub("%s+$", "")
+    if mac == "" then return send_json({ ok = false, error = "Missing MAC" }) end
+    store.client_names[mac] = (name ~= "") and name or nil
+    save_store(store)
+    send_json({ ok = true })
+
+elseif action == "block_client" then
+    local mac = (body.mac or ""):lower()
+    if not mac:match("^%x%x:%x%x:%x%x:%x%x:%x%x:%x%x$") then return send_json({ ok = false, error = "Invalid MAC" }) end
+    if body.block then store.blocked_macs[mac] = true else store.blocked_macs[mac] = nil end
+    save_store(store)
+    local macs = {}
+    for m, v in pairs(store.blocked_macs) do
+        if v then table.insert(macs, m) end
+    end
+    if #macs > 0 then
+        local nft = "chain free_block {\n    type filter hook prerouting priority -150; policy accept;\n    iifname \"br-free\" ether saddr { " .. table.concat(macs, ", ") .. " } drop\n}\n"
+        write_file("/etc/nftables.d/98-free-block.nft", nft)
+    else
+        os.remove("/etc/nftables.d/98-free-block.nft")
+    end
+    os.execute("/etc/init.d/firewall reload >/dev/null 2>&1")
+    send_json({ ok = true })
+
+elseif action == "set_password" then
+    local pw = (body.password or ""):gsub("^%s+", ""):gsub("%s+$", "")
+    store.panel_pass = pw
+    save_store(store)
+    send_json({ ok = true, auth_enabled = (pw ~= "") })
+
+elseif action == "wifi_get" then
+    local function uget(k)
+        local p = io.popen("uci -q get " .. k)
+        local v = (p:read("*a") or ""):gsub("%s+$", "")
+        p:close()
+        return v
+    end
+    send_json({
+        ok = true,
+        ssid = uget("wireless.free_wifi.ssid"),
+        key = uget("wireless.free_wifi.key"),
+        enabled = (uget("wireless.free_wifi.disabled") ~= "1")
+    })
+
+elseif action == "wifi_set" then
+    local ssid = (body.ssid or ""):gsub("^%s+", ""):gsub("%s+$", "")
+    local key  = (body.key or "")
+    local en   = (body.enabled ~= false)
+    if ssid == "" then return send_json({ ok = false, error = "SSID cannot be empty" }) end
+    if key ~= "" and #key < 8 then return send_json({ ok = false, error = "Password must be at least 8 characters (or empty for open Wi-Fi)" }) end
+    os.execute("uci set wireless.free_wifi.ssid=" .. shell_quote(ssid))
+    if key == "" then
+        os.execute("uci set wireless.free_wifi.encryption='none'; uci -q delete wireless.free_wifi.key")
+    else
+        os.execute("uci set wireless.free_wifi.encryption='sae-mixed'; uci set wireless.free_wifi.ieee80211w='1'; uci set wireless.free_wifi.key=" .. shell_quote(key))
+    end
+    if en then
+        os.execute("uci -q delete wireless.free_wifi.disabled")
+    else
+        os.execute("uci set wireless.free_wifi.disabled='1'")
+    end
+    os.execute("uci commit wireless && wifi reload radio0 >/dev/null 2>&1")
+    send_json({ ok = true, ssid = ssid, enabled = en })
+
+elseif action == "export" then
+    send_json({ ok = true, backup = store })
+
+elseif action == "import" then
+    local b = body.backup
+    if type(b) ~= "table" or type(b.profiles) ~= "table" then
+        return send_json({ ok = false, error = "Invalid backup JSON format" })
+    end
+    save_store(b)
+    store = load_store()
+    send_json(get_status(store))
+
+elseif action == "logs" then
+    local p = io.popen("logread 2>/dev/null | grep -iE 'xray|free-vpn-watch|free-auto-switch|uplink-auto|sajad-watchdog|free-sub-update' | tail -n 45")
+    local raw = p:read("*a") or ""
+    p:close()
+    local lines = {}
+    for l in raw:gmatch("[^\r\n]+") do table.insert(lines, l) end
+    send_json({ ok = true, lines = lines })
+else
+    send_json({ ok = false, error = "Unknown action" })
+end

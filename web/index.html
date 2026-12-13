@@ -1,0 +1,794 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Sajad Tunnel">
+<meta name="theme-color" content="#000000">
+<title>Sajad Tunnel</title>
+<style>
+  :root {
+    --bg: #000000;
+    --glass: rgba(28, 28, 30, 0.58);
+    --glass-strong: rgba(44, 44, 46, 0.68);
+    --glass-hover: rgba(58, 58, 60, 0.56);
+    --rim: rgba(255, 255, 255, 0.22);
+    --rim-soft: rgba(255, 255, 255, 0.11);
+    --text: #ffffff;
+    --muted: rgba(235, 235, 245, 0.60);
+    --accent: #0A84FF;
+    --green: #30D158;
+    --red: #FF453A;
+    --amber: #FF9F0A;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body {
+    margin: 0;
+    min-height: 100dvh;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    overflow-x: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+  .mesh {
+    position: fixed;
+    inset: 0;
+    z-index: -1;
+    background:
+      radial-gradient(ellipse 75% 55% at 15% 10%, rgba(10, 132, 255, .20), transparent 60%),
+      radial-gradient(ellipse 65% 50% at 88% 18%, rgba(94, 92, 230, .18), transparent 58%),
+      radial-gradient(ellipse 70% 55% at 50% 95%, rgba(48, 209, 88, .12), transparent 60%),
+      #000000;
+  }
+
+  .wrap { max-width: 960px; margin: 0 auto; padding: 22px 16px 56px; }
+
+  /* Apple iOS Dark Liquid Glass surfaces */
+  .glass-card {
+    position: relative;
+    background: linear-gradient(165deg, rgba(44, 44, 46, .52), rgba(24, 24, 26, .62));
+    backdrop-filter: blur(28px) saturate(190%);
+    -webkit-backdrop-filter: blur(28px) saturate(190%);
+    border: 1px solid var(--rim-soft);
+    border-radius: 24px;
+    box-shadow: 0 18px 44px rgba(0, 0, 0, .55),
+                inset 0 1px 0 rgba(255, 255, 255, .24),
+                inset 0 -1px 0 rgba(255, 255, 255, .04);
+  }
+  .glass-sub {
+    background: linear-gradient(165deg, rgba(54, 54, 58, .38), rgba(28, 28, 30, .48));
+    border: 1px solid rgba(255, 255, 255, .09);
+    border-radius: 18px;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .14);
+    transition: border-color .15s ease, background .15s ease;
+  }
+  .glass-sub:hover { border-color: rgba(255, 255, 255, .20); background: rgba(58, 58, 62, .48); }
+  .glass-sub.active {
+    border-color: rgba(48, 209, 88, .55);
+    box-shadow: 0 0 24px rgba(48, 209, 88, .14), inset 0 1px 0 rgba(255, 255, 255, .24);
+  }
+
+  header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    margin-bottom: 18px;
+    padding: 16px 20px;
+  }
+  h1 { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -.025em; display: flex; align-items: center; gap: 10px; }
+
+  /* iOS Glass Segmented Control */
+  .tabs {
+    position: relative;
+    display: inline-flex;
+    padding: 4px;
+    border-radius: 999px;
+    background: rgba(28, 28, 30, .66);
+    backdrop-filter: blur(24px) saturate(190%);
+    -webkit-backdrop-filter: blur(24px) saturate(190%);
+    border: 1px solid rgba(255, 255, 255, .12);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .18);
+    margin-bottom: 18px;
+    gap: 4px;
+  }
+  .tab-btn {
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    padding: 9px 18px;
+    border-radius: 999px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all .2s cubic-bezier(.2,.8,.2,1);
+  }
+  .tab-btn.active {
+    color: #fff;
+    background: linear-gradient(180deg, rgba(255, 255, 255, .22), rgba(255, 255, 255, .10));
+    box-shadow: 0 4px 16px rgba(0, 0, 0, .42), inset 0 1px 0 rgba(255, 255, 255, .42);
+  }
+
+  /* iOS Glass Pills & Buttons */
+  .badge {
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: rgba(118, 118, 128, .22);
+    border: 1px solid rgba(255, 255, 255, .12);
+    color: var(--muted);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, .15);
+  }
+  .badge.on { background: rgba(48, 209, 88, .18); color: var(--green); border-color: rgba(48, 209, 88, .38); }
+  .badge.off { background: rgba(255, 69, 58, .16); color: var(--red); border-color: rgba(255, 69, 58, .34); }
+
+  button.gbtn {
+    cursor: pointer;
+    border: 1px solid rgba(255, 255, 255, .15);
+    background: linear-gradient(180deg, rgba(255, 255, 255, .14), rgba(255, 255, 255, .05));
+    color: var(--text);
+    border-radius: 999px;
+    padding: 8px 15px;
+    font-size: 13px;
+    font-weight: 600;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, .28), inset 0 1px 0 rgba(255, 255, 255, .28);
+    transition: transform .1s ease, background .15s ease;
+  }
+  button.gbtn:hover { background: linear-gradient(180deg, rgba(255, 255, 255, .21), rgba(255, 255, 255, .09)); }
+  button.gbtn:active { transform: scale(.95); }
+  button.gbtn:disabled { opacity: .45; cursor: not-allowed; }
+  button.gbtn.primary {
+    background: linear-gradient(180deg, rgba(10, 132, 255, .82), rgba(10, 132, 255, .52));
+    border-color: rgba(100, 180, 255, .55);
+    color: #fff;
+  }
+  button.gbtn.good {
+    background: linear-gradient(180deg, rgba(48, 209, 88, .44), rgba(48, 209, 88, .22));
+    border-color: rgba(48, 209, 88, .50);
+    color: #e2ffe9;
+  }
+  button.gbtn.warn {
+    background: linear-gradient(180deg, rgba(255, 159, 10, .38), rgba(255, 159, 10, .18));
+    border-color: rgba(255, 159, 10, .45);
+    color: #fff4df;
+  }
+  button.gbtn.danger {
+    background: linear-gradient(180deg, rgba(255, 69, 58, .38), rgba(255, 69, 58, .18));
+    border-color: rgba(255, 69, 58, .45);
+    color: #ffe5e3;
+  }
+
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(195px, 1fr)); gap: 12px; margin-bottom: 18px; }
+  .stat { padding: 15px 16px; }
+  .stat .lbl { font-size: 12px; color: var(--muted); margin-bottom: 8px; }
+  .stat .val { font-size: 17px; font-weight: 600; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+
+  .section { padding: 18px; margin-bottom: 18px; }
+  .section h2 { margin: 0 0 12px; font-size: 16px; font-weight: 600; letter-spacing: -.01em; }
+
+  textarea, input[type=text] {
+    width: 100%;
+    background: rgba(18, 18, 20, 0.72);
+    color: var(--text);
+    border: 1px solid rgba(255, 255, 255, .13);
+    border-radius: 14px;
+    padding: 11px 14px;
+    font-size: 13px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    box-shadow: inset 0 2px 6px rgba(0, 0, 0, .42);
+    outline: none;
+    transition: border-color .18s ease;
+  }
+  textarea:focus, input[type=text]:focus { border-color: rgba(96,165,250,.65); }
+  textarea { min-height: 76px; resize: vertical; }
+
+  .row { display: flex; flex-wrap: wrap; gap: 9px; margin-top: 10px; align-items: center; }
+  .plist { display: flex; flex-direction: column; gap: 10px; }
+  .pitem { padding: 13px 15px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+  .pinfo { min-width: 220px; flex: 1; }
+  .pname { font-weight: 600; font-size: 14.5px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .pmeta { font-size: 12px; color: var(--muted); margin-top: 5px; font-family: ui-monospace, monospace; word-break: break-all; }
+  .pactions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+
+  .toast {
+    position: fixed;
+    bottom: 20px;
+    right: 20px;
+    background: rgba(15, 23, 42, 0.72);
+    backdrop-filter: blur(22px) saturate(180%);
+    -webkit-backdrop-filter: blur(22px) saturate(180%);
+    border: 1px solid rgba(255,255,255,.22);
+    box-shadow: 0 12px 32px rgba(0,0,0,.45), inset 0 1px 0 rgba(255,255,255,.25);
+    padding: 11px 16px;
+    border-radius: 999px;
+    font-size: 13px;
+    display: none;
+    z-index: 99;
+    max-width: 360px;
+  }
+
+  /* Mobile App Bottom Navigation Bar */
+  .mnav {
+    display: none;
+  }
+  @media (max-width: 680px) {
+    .wrap { padding: 12px 12px calc(92px + env(safe-area-inset-bottom)); }
+    header { padding: 14px; border-radius: 18px; gap: 10px; }
+    header h1 { font-size: 18px; gap: 6px; flex-wrap: wrap; }
+    header .row { width: 100%; justify-content: space-between; gap: 6px; }
+    header .gbtn { flex: 1 1 auto; padding: 8px 10px; font-size: 12px; text-align: center; }
+    .tabs { display: none; }
+    .grid { grid-template-columns: repeat(2, 1fr); gap: 9px; margin-bottom: 14px; }
+    .stat { padding: 12px; border-radius: 16px; }
+    .stat .val { font-size: 15px; flex-wrap: wrap; }
+    .section { padding: 14px; border-radius: 18px; margin-bottom: 14px; }
+    .pitem { padding: 12px; border-radius: 14px; gap: 10px; }
+    .pinfo { min-width: 0; width: 100%; }
+    .pactions { width: 100%; gap: 6px; }
+    .pactions .gbtn { padding: 7px 11px; font-size: 12px; }
+    textarea, input[type=text], select { font-size: 16px !important; }
+    .toast { bottom: calc(82px + env(safe-area-inset-bottom)); right: 14px; left: 14px; max-width: none; text-align: center; }
+
+    .mnav {
+      display: flex;
+      position: fixed;
+      left: 14px;
+      right: 14px;
+      bottom: calc(12px + env(safe-area-inset-bottom));
+      z-index: 120;
+      padding: 5px;
+      border-radius: 999px;
+      background: linear-gradient(165deg, rgba(36, 36, 38, .74), rgba(18, 18, 20, .80));
+      backdrop-filter: blur(30px) saturate(200%);
+      -webkit-backdrop-filter: blur(30px) saturate(200%);
+      border: 1px solid rgba(255, 255, 255, .16);
+      box-shadow: 0 14px 36px rgba(0, 0, 0, .65), inset 0 1px 0 rgba(255, 255, 255, .26);
+      gap: 4px;
+    }
+    .mnav-btn {
+      flex: 1;
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      padding: 7px 6px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 2px;
+      cursor: pointer;
+      transition: all .18s ease;
+    }
+    .mnav-btn .ico { font-size: 16px; line-height: 1.1; }
+    .mnav-btn.active {
+      color: #0A84FF;
+      background: linear-gradient(180deg, rgba(255, 255, 255, .16), rgba(255, 255, 255, .07));
+      box-shadow: 0 4px 14px rgba(0, 0, 0, .35), inset 0 1px 0 rgba(255, 255, 255, .36);
+    }
+  }
+</style>
+</head>
+<body>
+<div class="mesh"></div>
+
+<div id="loginOverlay" style="display:none;position:fixed;inset:0;z-index:200;background:rgba(8,9,10,.72);backdrop-filter:blur(22px);-webkit-backdrop-filter:blur(22px);align-items:center;justify-content:center;padding:16px;">
+  <div class="glass-card" style="max-width:360px;width:100%;padding:24px;">
+    <h2 style="margin:0 0 8px;">🔒 Sajad Tunnel</h2>
+    <div style="font-size:13px;color:var(--muted);margin-bottom:14px;">Enter panel password to continue (default: admin)</div>
+    <input type="password" id="loginPass" placeholder="Password" style="width:100%;background:rgba(8,10,16,.65);color:var(--text);border:1px solid rgba(255,255,255,.18);border-radius:14px;padding:11px 14px;font-size:14px;outline:none;margin-bottom:12px;" onkeydown="if(event.key==='Enter')doLogin()">
+    <button class="gbtn primary" style="width:100%;padding:10px;" onclick="doLogin()">Unlock Panel</button>
+  </div>
+</div>
+
+<div class="wrap">
+  <header class="glass-card">
+    <h1>⚡ Sajad Tunnel <span class="badge">Proxy: SOCKS5 :10808 • HTTP :10809</span> <span id="healthBadge" class="badge on">🛡 Health: OK</span></h1>
+    <div class="row" style="margin-top:0">
+      <button onclick="svc('start')" class="gbtn good">Start</button>
+      <button onclick="svc('restart')" class="gbtn">Restart</button>
+      <button onclick="svc('stop')" class="gbtn danger">Stop</button>
+      <button onclick="changePass()" class="gbtn">🔒 Password</button>
+      <button onclick="refresh()" class="gbtn">↻ Refresh</button>
+    </div>
+  </header>
+
+  <div class="tabs">
+    <button id="navTunnel" class="tab-btn active" onclick="switchTab('tunnel')">⚡ Tunnel & Configs</button>
+    <button id="navClients" class="tab-btn" onclick="switchTab('clients')">👥 Connected Clients & Usage</button>
+    <button id="navSettings" class="tab-btn" onclick="switchTab('settings')">⚙️ Settings & Logs</button>
+  </div>
+
+  <div id="tabTunnel">
+    <div class="grid">
+      <div class="glass-card stat">
+        <div class="lbl">Xray Core Status</div>
+        <div class="val"><span id="xrayState">...</span></div>
+      </div>
+      <div class="glass-card stat">
+        <div class="lbl">Clients on "free" Wi-Fi</div>
+        <div class="val"><span id="clientCount">0</span></div>
+      </div>
+      <div class="glass-card stat">
+        <div class="lbl">Auto-Stop on 0 Clients</div>
+        <div class="val"><span id="watchState">...</span><button class="gbtn" onclick="svc('watch_toggle')">Toggle</button></div>
+      </div>
+      <div class="glass-card stat">
+        <div class="lbl">Iran Bypass (Direct .ir)</div>
+        <div class="val"><span id="iranState">...</span><button class="gbtn" onclick="svc('iran_bypass')">Toggle</button></div>
+      </div>
+      <div class="glass-card stat">
+        <div class="lbl">Silent Auto-Switch (&lt;0.6 Mbps)</div>
+        <div class="val"><span id="autoSwitchState">...</span><button class="gbtn" onclick="svc('auto_switch_toggle')">Toggle</button></div>
+      </div>
+      <div class="glass-card stat">
+        <div class="lbl">AdBlock (Ads &amp; Trackers)</div>
+        <div class="val"><span id="adblockState">...</span><button class="gbtn" onclick="svc('adblock_toggle')">Toggle</button></div>
+      </div>
+      <div class="glass-card stat">
+        <div class="lbl">Multi-Node Balance (Top 3)</div>
+        <div class="val"><span id="multiBalState">...</span><button class="gbtn" onclick="svc('multi_balance_toggle')">Toggle</button></div>
+      </div>
+    </div>
+
+    <div class="glass-card section">
+      <h2>Subscriptions (<span id="subCount">0</span>)</h2>
+      <div class="row" style="margin-top:0; margin-bottom:12px;">
+        <input type="text" id="subName" placeholder="Subscription name (e.g. Foxy)" style="flex:1; min-width:170px;">
+        <input type="text" id="subUrl" placeholder="https://... subscription URL" style="flex:2; min-width:240px;">
+        <button class="gbtn primary" onclick="addSub()">+ Add Subscription</button>
+      </div>
+      <div id="subs" class="plist"></div>
+    </div>
+
+    <div class="glass-card section">
+      <h2>Add Single / Multiple Configs</h2>
+      <textarea id="uriInput" placeholder="Paste vless://, vmess://, trojan://, ss:// link(s) or a subscription https://... URL"></textarea>
+      <div class="row">
+        <input type="text" id="nameInput" placeholder="Optional custom name (for single link)" style="flex:1; min-width:200px;">
+        <button class="gbtn primary" onclick="addConfig()">+ Add / Import</button>
+      </div>
+    </div>
+
+    <div class="glass-card section">
+      <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px;">
+        <h2 style="margin:0;">Saved Connections (<span id="totalCount">0</span>)</h2>
+        <div class="row" style="margin-top:0;">
+          <button id="btnTestAll" class="gbtn" onclick="testAll(false)">⚡ Test All</button>
+          <button id="btnAutoBest" class="gbtn good" onclick="testAll(true)">🎯 Auto-Select Best</button>
+        </div>
+      </div>
+      <div id="profiles" class="plist"></div>
+      <details id="deadWrap" style="margin-top:14px;display:none;">
+        <summary style="cursor:pointer;color:var(--muted);font-size:13px;padding:8px 12px;border-radius:12px;background:rgba(255,255,255,.04);border:1px solid var(--rim-soft);">
+          📦 No Ping / Unreachable (<span id="deadCount">0</span>) — click to expand
+        </summary>
+        <div id="deadProfiles" class="plist" style="margin-top:10px;"></div>
+      </details>
+    </div>
+  </div>
+
+  <div id="tabClients" style="display:none">
+    <div class="grid">
+      <div class="glass-card stat"><div class="lbl">Connected Devices</div><div class="val" id="clCount">0</div></div>
+      <div class="glass-card stat"><div class="lbl">Tunneled (VPN)</div><div class="val" style="color:var(--green);font-size:14px;" id="clTun">0 MB</div></div>
+      <div class="glass-card stat"><div class="lbl">Direct (Iran Bypass)</div><div class="val" style="color:var(--accent);font-size:14px;" id="clDir">0 MB</div></div>
+      <div class="glass-card stat"><div class="lbl">Total Wi-Fi Traffic</div><div class="val" style="font-size:14px;" id="clTotalAll">0 MB</div></div>
+    </div>
+    <div class="glass-card section">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;">
+        <h2 style="margin:0;">Active Wi-Fi Clients (Current Session)</h2>
+        <button class="gbtn" onclick="loadClients()">↻ Refresh Clients</button>
+      </div>
+      <div id="clientsList" class="plist"></div>
+    </div>
+  </div>
+
+  <div id="tabSettings" style="display:none">
+    <div class="glass-card section">
+      <h2>📶 "free" Wi-Fi Settings</h2>
+      <div class="row" style="margin-top:0;">
+        <input type="text" id="wifiSsid" placeholder="SSID (e.g. free)" style="flex:1;min-width:160px;">
+        <input type="text" id="wifiKey" placeholder="Password (min 8 chars, empty = open)" style="flex:1;min-width:200px;">
+        <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--muted);cursor:pointer;">
+          <input type="checkbox" id="wifiEnabled" checked> Enabled
+        </label>
+        <button class="gbtn primary" onclick="saveWifi()">Save &amp; Reload Wi-Fi</button>
+      </div>
+    </div>
+
+    <div class="glass-card section">
+      <h2>💾 Backup &amp; Restore</h2>
+      <div class="row" style="margin-top:0;">
+        <button class="gbtn good" onclick="exportBackup()">⬇ Export Backup (.json)</button>
+        <label class="gbtn" style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
+          ⬆ Import Backup (.json)
+          <input type="file" id="importFile" accept=".json" style="display:none;" onchange="importBackup(this)">
+        </label>
+      </div>
+    </div>
+
+    <div class="glass-card section">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
+        <h2 style="margin:0;">📜 Live System Logs (Last 45 lines)</h2>
+        <button class="gbtn" onclick="loadLogs()">↻ Refresh Logs</button>
+      </div>
+      <pre id="logsBox" style="margin:0;max-height:360px;overflow:auto;background:rgba(8,10,16,.62);border:1px solid var(--rim-soft);border-radius:14px;padding:12px;font-size:11.5px;line-height:1.5;color:#cbd5e1;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;word-break:break-all;">Loading...</pre>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast"></div>
+
+<nav class="mnav" aria-label="Mobile Navigation">
+  <button id="mnavTunnel" class="mnav-btn active" onclick="switchTab('tunnel')"><span class="ico">⚡</span><span>Tunnel</span></button>
+  <button id="mnavClients" class="mnav-btn" onclick="switchTab('clients')"><span class="ico">👥</span><span>Clients</span></button>
+  <button id="mnavSettings" class="mnav-btn" onclick="switchTab('settings')"><span class="ico">⚙️</span><span>Settings</span></button>
+</nav>
+
+<script>
+const API = "/cgi-bin/api";
+function toast(msg, err) {
+  const t = document.getElementById("toast");
+  t.textContent = msg;
+  t.style.borderColor = err ? "rgba(248,113,113,.6)" : "rgba(96,165,250,.55)";
+  t.style.display = "block";
+  clearTimeout(window._tt);
+  window._tt = setTimeout(() => t.style.display = "none", 3500);
+}
+function getTok() { return localStorage.getItem("st_token") || ""; }
+async function call(action, body) {
+  const tok = getTok();
+  const headers = { "X-Auth-Token": tok };
+  if (body) headers["Content-Type"] = "application/json";
+  const opt = { method: body ? "POST" : "GET", headers };
+  if (body) opt.body = JSON.stringify(body);
+  const r = await fetch(API + "?action=" + action + "&token=" + encodeURIComponent(tok), opt);
+  const data = await r.json();
+  if (data && data.auth_required) {
+    document.getElementById("loginOverlay").style.display = "flex";
+    setTimeout(() => document.getElementById("loginPass").focus(), 50);
+  }
+  return data;
+}
+async function doLogin() {
+  const pw = document.getElementById("loginPass").value;
+  const r = await fetch(API + "?action=login", { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({ password: pw }) });
+  const d = await r.json();
+  if (d.ok && d.token) {
+    localStorage.setItem("st_token", d.token);
+    document.getElementById("loginPass").value = "";
+    document.getElementById("loginOverlay").style.display = "none";
+    refresh();
+  } else {
+    toast(d.error || "Wrong password", true);
+  }
+}
+async function changePass() {
+  const pw = prompt("Enter new panel password (leave empty to disable lock):");
+  if (pw === null) return;
+  const res = await call("set_password", { password: pw });
+  if (res.ok) toast(res.auth_enabled ? "Panel password updated" : "Panel lock disabled");
+}
+function esc(s) { return String(s||"").replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+window._tests = {};
+function renderSpeedPill(id) {
+  const t = window._tests[id];
+  if (!t) return "";
+  if (t.testing) return '<span class="badge" style="color:var(--amber);border-color:rgba(251,191,36,.4)">Testing...</span>';
+  if (t.ok) return `<span class="badge on">↓ ${Number(t.speed_mbps).toFixed(2)} Mbps</span>`;
+  return '<span class="badge off">No Ping</span>';
+}
+function renderTestBadge(id) {
+  const t = window._tests[id];
+  if (!t || t.testing) return "";
+  const at = t.tested_at ? ` @ ${esc(t.tested_at)}` : "";
+  if (t.ok) return ` • ${t.ttfb_ms} ms${at}`;
+  return ` • ${esc(t.error || "Failed")}${at}`;
+}
+function render(s) {
+  if (!s || !s.ok) { toast(s && s.error ? s.error : "Error", true); return; }
+  document.getElementById("xrayState").innerHTML = s.xray_running
+    ? '<span class="badge on">Running</span>'
+    : (s.manually_paused ? '<span class="badge off">Paused (Manual)</span>' : '<span class="badge off">Stopped</span>');
+  const hb = document.getElementById("healthBadge");
+  if (hb) {
+    const ld = s.load1 ? ` • Load ${s.load1}` : "";
+    hb.className = s.watchdog_running ? "badge on" : "badge off";
+    hb.textContent = s.watchdog_running ? `🛡 Health: OK${ld}` : `🛡 Health: Off${ld}`;
+  }
+  document.getElementById("clientCount").textContent = s.free_clients;
+  document.getElementById("watchState").innerHTML = s.watch_running ? '<span class="badge on">Enabled</span>' : '<span class="badge off">Disabled</span>';
+  document.getElementById("iranState").innerHTML = s.iran_bypass ? '<span class="badge on">ON</span>' : '<span class="badge off">OFF</span>';
+  document.getElementById("autoSwitchState").innerHTML = s.auto_switch ? '<span class="badge on">ON</span>' : '<span class="badge off">OFF</span>';
+  document.getElementById("adblockState").innerHTML = s.adblock ? '<span class="badge on">ON</span>' : '<span class="badge off">OFF</span>';
+  document.getElementById("multiBalState").innerHTML = s.multi_balance ? '<span class="badge on">ON</span>' : '<span class="badge off">OFF</span>';
+
+  const subs = s.subscriptions || [];
+  const subMap = {};
+  subs.forEach(sb => subMap[sb.id] = sb.name);
+  document.getElementById("subCount").textContent = subs.length;
+  document.getElementById("subs").innerHTML = subs.length ? subs.map(sb => `<div class="glass-sub pitem">
+    <div class="pinfo">
+      <div class="pname">📡 ${esc(sb.name)}</div>
+      <div class="pmeta">${esc(sb.url)} • Updated: ${esc(sb.updated || "")}</div>
+    </div>
+    <div class="pactions">
+      <button class="gbtn primary" onclick="updateSub('${sb.id}', this)">↻ Update</button>
+      <button class="gbtn danger" onclick="delSub('${sb.id}')">Delete</button>
+    </div>
+  </div>`).join("") : '<div style="color:var(--muted);font-size:13px;">No saved subscriptions yet.</div>';
+
+  const list = [...(s.profiles || [])];
+  window._lastProfiles = list;
+  list.forEach(p => {
+    if (p.last_test && !(window._tests[p.id] && window._tests[p.id].testing)) {
+      window._tests[p.id] = p.last_test;
+    }
+  });
+  const score = p => {
+    const t = window._tests[p.id];
+    if (!p.enabled) return -3;
+    if (!t) return -1;
+    if (!t.ok) return -2;
+    return Number(t.speed_mbps || 0);
+  };
+  list.sort((a, b) => score(b) - score(a));
+  const renderCard = p => {
+    const isAct = p.id === s.active_id;
+    const cls = isAct && p.enabled ? "glass-sub pitem active" : "glass-sub pitem";
+    const statusBadge = !p.enabled ? '<span class="badge off">Disabled</span>' : (isAct ? '<span class="badge on">Active (Public)</span>' : '');
+    const spBadge = p.special ? '<span class="badge" style="color:var(--amber);border-color:rgba(251,191,36,.45);background:rgba(251,191,36,.14)">★ Special</span>' : '';
+    const subBadge = (p.sub_id && subMap[p.sub_id]) ? `<span class="badge">📡 ${esc(subMap[p.sub_id])}</span>` : '';
+    return `<div class="${cls}">
+      <div class="pinfo">
+        <div class="pname">${esc(p.name)} <span class="badge">${esc(p.protocol)}</span> ${subBadge} <span id="pill_${p.id}">${renderSpeedPill(p.id)}</span> ${spBadge} ${statusBadge}</div>
+        <div class="pmeta">${esc(p.host)}:${p.port} • ${esc(p.transport)} <span id="test_${p.id}">${renderTestBadge(p.id)}</span></div>
+      </div>
+      <div class="pactions">
+        <button class="gbtn" onclick="testProf('${p.id}', this)">⚡ Test</button>
+        <button class="gbtn" onclick="toggleSpecial('${p.id}')">${p.special ? 'Make Public' : '★ Special'}</button>
+        ${(isAct && p.enabled) || p.special ? '' : `<button class="gbtn good" onclick="activate('${p.id}')">Use Public</button>`}
+        <button class="gbtn warn" onclick="toggle('${p.id}')">${p.enabled ? 'Disable' : 'Enable'}</button>
+        <button class="gbtn danger" onclick="del('${p.id}')">Delete</button>
+      </div>
+    </div>`;
+  };
+  const liveList = list.filter(p => {
+    const t = window._tests[p.id];
+    return p.id === s.active_id || !t || t.ok;
+  });
+  const deadList = list.filter(p => {
+    const t = window._tests[p.id];
+    return p.id !== s.active_id && t && !t.ok;
+  });
+  document.getElementById("totalCount").textContent = list.length;
+  const el = document.getElementById("profiles");
+  el.innerHTML = liveList.length ? liveList.map(renderCard).join("") : '<div style="color:var(--muted);font-size:13px;">No working/tested connections yet.</div>';
+  const deadWrap = document.getElementById("deadWrap");
+  if (deadList.length) {
+    deadWrap.style.display = "block";
+    document.getElementById("deadCount").textContent = deadList.length;
+    document.getElementById("deadProfiles").innerHTML = deadList.map(renderCard).join("");
+  } else {
+    deadWrap.style.display = "none";
+  }
+}
+
+async function refresh() { render(await call("status")); }
+async function addSub() {
+  const url = document.getElementById("subUrl").value.trim();
+  const name = document.getElementById("subName").value.trim();
+  if (!url) return toast("Enter subscription URL", true);
+  toast("Fetching subscription...");
+  const res = await call("sub_add", { url, name });
+  if (res.ok) { document.getElementById("subUrl").value = ""; document.getElementById("subName").value = ""; toast("Added (" + (res.added || 0) + " nodes)"); }
+  render(res);
+}
+async function updateSub(id, btn) {
+  btn.disabled = true; toast("Updating subscription...");
+  try { const res = await call("sub_update", { id }); render(res); if (res.ok) toast("Updated (" + (res.added || 0) + " nodes)"); }
+  finally { btn.disabled = false; }
+}
+async function delSub(id) { if (confirm("Delete this subscription and its nodes?")) { render(await call("sub_delete", { id })); toast("Subscription deleted"); } }
+async function addConfig() {
+  const input = document.getElementById("uriInput").value.trim();
+  const name = document.getElementById("nameInput").value.trim();
+  if (!input) return toast("Paste a link or subscription URL first", true);
+  toast("Importing & validating...");
+  const res = await call("add", { input, name });
+  if (res.ok) { document.getElementById("uriInput").value = ""; document.getElementById("nameInput").value = ""; toast("Added " + (res.added || 0) + " config(s)"); }
+  render(res);
+}
+async function activate(id) { toast("Activating..."); render(await call("activate", { id })); toast("Activated!"); }
+async function toggle(id) { toast("Updating..."); render(await call("toggle", { id })); toast("Updated"); }
+async function toggleSpecial(id) { toast("Updating role..."); render(await call("toggle_special", { id })); toast("Updated"); }
+async function pinClient(mac, profile_id) {
+  toast("Applying client connection...");
+  const r = await call("pin_client", { mac, profile_id });
+  if (r.ok) { toast(profile_id ? "Client pinned to fixed connection" : "Client set to Public"); loadClients(); }
+  else toast(r.error || "Failed", true);
+}
+async function del(id) { if (confirm("Delete this config?")) { render(await call("delete", { id })); toast("Deleted"); } }
+async function svc(cmd) { toast("Applying " + cmd + "..."); render(await call("service", { cmd })); toast(cmd + " done"); }
+async function testProf(id, btn) {
+  btn.disabled = true;
+  window._tests[id] = { testing: true };
+  const out = document.getElementById("test_" + id);
+  const pill = document.getElementById("pill_" + id);
+  if (out) out.innerHTML = renderTestBadge(id);
+  if (pill) pill.innerHTML = renderSpeedPill(id);
+  try {
+    const res = await call("test", { id });
+    window._tests[id] = res;
+    if (out) out.innerHTML = renderTestBadge(id);
+    if (pill) pill.innerHTML = renderSpeedPill(id);
+    if (res.ok) { toast(`Download: ${Number(res.speed_mbps).toFixed(2)} Mbps (${res.ttfb_ms} ms)`); refresh(); }
+    else { toast(res.error || "Test failed", true); refresh(); }
+  } finally { btn.disabled = false; }
+}
+async function testAll(autoPick) {
+  const list = (window._lastProfiles || []).filter(p => p.enabled && (!autoPick || !p.special));
+  if (!list.length) return toast("No enabled profiles to test", true);
+  const b1 = document.getElementById("btnTestAll"), b2 = document.getElementById("btnAutoBest");
+  b1.disabled = true; b2.disabled = true;
+  let best = null;
+  try {
+    for (let i = 0; i < list.length; i++) {
+      const p = list[i];
+      toast(`Testing ${i+1}/${list.length}: ${p.name}`);
+      window._tests[p.id] = { testing: true };
+      const out = document.getElementById("test_" + p.id);
+      const pill = document.getElementById("pill_" + p.id);
+      if (out) out.innerHTML = renderTestBadge(p.id);
+      if (pill) pill.innerHTML = renderSpeedPill(p.id);
+      const res = await call("test", { id: p.id });
+      window._tests[p.id] = res;
+      if (out) out.innerHTML = renderTestBadge(p.id);
+      if (pill) pill.innerHTML = renderSpeedPill(p.id);
+      if (res.ok && (!best || res.speed_mbps > best.speed)) best = { id: p.id, name: p.name, speed: res.speed_mbps };
+    }
+    if (autoPick) {
+      if (best) {
+        toast(`Best: ${best.name} (${Number(best.speed).toFixed(2)} Mbps) -> Activating...`);
+        render(await call("activate", { id: best.id }));
+        toast(`Switched to ${best.name} (${Number(best.speed).toFixed(2)} Mbps)`);
+      } else toast("No working profile found", true);
+    } else toast(best ? `Fastest: ${best.name} (${Number(best.speed).toFixed(2)} Mbps)` : "Test All finished");
+  } finally { b1.disabled = false; b2.disabled = false; }
+}
+function fmtBytes(b) {
+  b = Number(b || 0);
+  if (b < 1024) return b + " B";
+  if (b < 1048576) return (b / 1024).toFixed(1) + " KB";
+  if (b < 1073741824) return (b / 1048576).toFixed(2) + " MB";
+  return (b / 1073741824).toFixed(2) + " GB";
+}
+function fmtDur(s) {
+  s = Number(s || 0);
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+  return (h ? h + "h " : "") + (m ? m + "m " : "") + sec + "s";
+}
+let _curTab = "tunnel";
+function switchTab(tab) {
+  _curTab = tab;
+  document.getElementById("tabTunnel").style.display = tab === "tunnel" ? "block" : "none";
+  document.getElementById("tabClients").style.display = tab === "clients" ? "block" : "none";
+  document.getElementById("tabSettings").style.display = tab === "settings" ? "block" : "none";
+  document.getElementById("navTunnel").className = "tab-btn" + (tab === "tunnel" ? " active" : "");
+  document.getElementById("navClients").className = "tab-btn" + (tab === "clients" ? " active" : "");
+  document.getElementById("navSettings").className = "tab-btn" + (tab === "settings" ? " active" : "");
+  document.getElementById("mnavTunnel").className = "mnav-btn" + (tab === "tunnel" ? " active" : "");
+  document.getElementById("mnavClients").className = "mnav-btn" + (tab === "clients" ? " active" : "");
+  document.getElementById("mnavSettings").className = "mnav-btn" + (tab === "settings" ? " active" : "");
+  if (tab === "clients") loadClients();
+  if (tab === "settings") { loadWifi(); loadLogs(); }
+}
+async function loadWifi() {
+  const w = await call("wifi_get");
+  if (!w || !w.ok) return;
+  document.getElementById("wifiSsid").value = w.ssid || "";
+  document.getElementById("wifiKey").value = w.key || "";
+  document.getElementById("wifiEnabled").checked = !!w.enabled;
+}
+async function saveWifi() {
+  const ssid = document.getElementById("wifiSsid").value.trim();
+  const key = document.getElementById("wifiKey").value;
+  const enabled = document.getElementById("wifiEnabled").checked;
+  toast("Saving & reloading Wi-Fi...");
+  const r = await call("wifi_set", { ssid, key, enabled });
+  if (r.ok) toast("Wi-Fi updated!");
+  else toast(r.error || "Failed", true);
+}
+async function exportBackup() {
+  const r = await call("export");
+  if (!r || !r.ok) return toast("Export failed", true);
+  const blob = new Blob([JSON.stringify(r.backup, null, 2)], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "sajad-tunnel-backup.json";
+  a.click();
+  toast("Backup downloaded");
+}
+async function importBackup(inp) {
+  const file = inp.files && inp.files[0];
+  if (!file) return;
+  try {
+    const backup = JSON.parse(await file.text());
+    const r = await call("import", { backup });
+    if (r.ok) { render(r); toast("Backup restored!"); }
+    else toast(r.error || "Invalid backup", true);
+  } catch (e) { toast("Invalid JSON file", true); }
+  inp.value = "";
+}
+async function loadLogs() {
+  const r = await call("logs");
+  if (!r || !r.ok) return;
+  const box = document.getElementById("logsBox");
+  box.textContent = (r.lines && r.lines.length) ? r.lines.join("\n") : "No recent logs.";
+  box.scrollTop = box.scrollHeight;
+}
+async function renameClient(mac, curName) {
+  const name = prompt("Custom device name (leave empty to reset):", curName || "");
+  if (name === null) return;
+  const r = await call("rename_client", { mac, name });
+  if (r.ok) { toast("Name saved"); loadClients(); }
+}
+async function blockClient(mac, block) {
+  const r = await call("block_client", { mac, block });
+  if (r.ok) { toast(block ? "Device blocked" : "Device unblocked"); loadClients(); }
+}
+async function loadClients() {
+  const c = await call("clients");
+  if (!c || !c.ok) return;
+  document.getElementById("clCount").textContent = c.count;
+  document.getElementById("clTun").textContent = `↓ ${fmtBytes(c.tunnel_dl_bytes)} / ↑ ${fmtBytes(c.tunnel_ul_bytes)}`;
+  document.getElementById("clDir").textContent = `↓ ${fmtBytes(c.direct_dl_bytes)} / ↑ ${fmtBytes(c.direct_ul_bytes)}`;
+  document.getElementById("clTotalAll").textContent = `↓ ${fmtBytes(c.total_dl_bytes)} / ↑ ${fmtBytes(c.total_ul_bytes)}`;
+  const el = document.getElementById("clientsList");
+  const list = c.clients || [];
+  if (!list.length) { el.innerHTML = '<div style="color:var(--muted);font-size:13px;">No active clients right now.</div>'; return; }
+  const profs = (window._lastProfiles || []).filter(p => p.enabled);
+  el.innerHTML = list.map(d => {
+    const opts = ['<option value="">🌐 Public (Auto/Shared)</option>'].concat(
+      profs.map(p => `<option value="${esc(p.id)}" ${d.pinned_id === p.id ? 'selected' : ''}>${p.special ? '★ [Special] ' : ''}${esc(p.name)}</option>`)
+    ).join("");
+    const pinCtrl = d.ssid === "free"
+      ? `<select onchange="pinClient('${esc(d.mac)}', this.value)" style="background:rgba(8,10,16,.65);color:var(--text);border:1px solid rgba(255,255,255,.18);border-radius:999px;padding:6px 12px;font-size:12px;max-width:210px;">${opts}</select>`
+      : '';
+    const proxyBadge = d.using_proxy ? `<span class="badge" style="color:var(--accent);border-color:rgba(96,165,250,.45);background:rgba(96,165,250,.14)">🔌 Proxy (${esc(d.using_proxy)})</span>` : '';
+    const blkBadge = d.blocked ? '<span class="badge off">Blocked</span>' : '';
+    const blkBtn = d.ssid === "free"
+      ? `<button class="gbtn ${d.blocked ? 'good' : 'danger'}" onclick="blockClient('${esc(d.mac)}', ${!d.blocked})">${d.blocked ? 'Unblock' : '🚫 Block'}</button>`
+      : '';
+    return `<div class="glass-sub pitem">
+      <div class="pinfo">
+        <div class="pname">${esc(d.host)} <span class="badge">${esc(d.device_type || 'Device')}</span> <span class="badge">${esc(d.ip)}</span> ${proxyBadge} ${blkBadge}</div>
+        <div class="pmeta">${esc(d.mac)}${d.signal ? ` • Signal: ${d.signal} dBm` : ''} • Link: ${esc(d.tx_rate)}${d.connected_sec ? ` • Online: ${fmtDur(d.connected_sec)}` : ''}</div>
+      </div>
+      <div class="pactions" style="font-family:ui-monospace,monospace;font-size:13px;">
+        <span class="badge on">↓ ${fmtBytes(d.dl_bytes)}</span>
+        <span class="badge">↑ ${fmtBytes(d.ul_bytes)}</span>
+        <button class="gbtn" onclick="renameClient('${esc(d.mac)}', '${esc(d.host)}')">✎</button>
+        ${pinCtrl}
+        ${blkBtn}
+      </div>
+    </div>`;
+  }).join("");
+}
+refresh();
+setInterval(() => {
+  if (document.hidden) return;
+  if (_curTab === "tunnel") refresh();
+  else if (_curTab === "clients") loadClients();
+  else if (_curTab === "settings") loadLogs();
+}, 15000);
+</script>
+</body>
+</html>

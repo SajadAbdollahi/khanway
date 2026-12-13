@@ -1,0 +1,23 @@
+#!/bin/sh
+# Smart silent auto-switcher for "free" Wi-Fi (checks every 180s only when active)
+
+CHECK_INTERVAL=180
+MIN_MBPS="0.60"
+LOCK="/tmp/autoswitch.lock"
+
+log() {
+    logger -t free-auto-switch "$1"
+}
+
+rm -f "$LOCK"
+while true; do
+    sleep "$CHECK_INTERVAL"
+    pgrep -f "/etc/v2ray-free/config.json" >/dev/null 2>&1 || continue
+    [ -f /tmp/free_vpn_paused ] && continue
+    [ -f "$LOCK" ] && continue
+    touch "$LOCK"
+    lua /www/sajad-tunnel/cgi-bin/api_autoswitch.lua "$MIN_MBPS" 2>&1 | while read -r line; do
+        [ -n "$line" ] && log "$line"
+    done
+    rm -f "$LOCK"
+done

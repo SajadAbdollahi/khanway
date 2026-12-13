@@ -1,0 +1,109 @@
+#!/bin/sh
+# Automatic Wired WAN (True Layer-2 Bridge, Ch 11) <-> Wi-Fi STA "sajad" (relayd failover, Ch 6)
+
+WAN_DEV="wan"
+STA_SEC="wifinet3"
+POLL_INTERVAL=2
+
+log() {
+    logger -t uplink-auto "$1"
+}
+
+ensure_wan_up() {
+    local state
+    state="$(cat /sys/class/net/$WAN_DEV/operstate 2>/dev/null)"
+    if [ "$state" = "down" ]; then
+        ip link set dev "$WAN_DEV" up 2>/dev/null
+    fi
+}
+
+get_carrier() {
+    ensure_wan_up
+    cat /sys/class/net/$WAN_DEV/carrier 2>/dev/null || echo 0
+}
+
+current_mode() {
+    if uci -q get network.@device[0].ports | grep -qw "$WAN_DEV"; then
+        echo "wired"
+    else
+        echo "wifi"
+    fi
+}
+
+switch_to_wired() {
+    log "WAN cable detected on $WAN_DEV -> switching to WIRED Layer-2 Bridge (2.4GHz Ch 11)"
+    /etc/init.d/relayd stop 2>/dev/null
+    uci set wireless.$STA_SEC.disabled="1"
+    uci set wireless.radio0.channel="11"
+    uci commit wireless
+
+    uci -q del_list network.@device[0].ports="$WAN_DEV"
+    uci add_list network.@device[0].ports="$WAN_DEV"
+    uci set network.lan.ipaddr="192.168.1.30"
+    uci set network.lan.netmask="255.255.255.0"
+    uci set network.lan.gateway="192.168.1.1"
+    uci set network.lan.dns="192.168.1.1"
+    uci set network.wwan.disabled="1"
+    uci -q delete network.wwan.device
+    uci set network.repeater_bridge.disabled="1"
+    uci commit network
+
+    wifi reload radio0
+    /etc/init.d/network reload
+    sleep 2
+    ensure_wan_up
+    log "Switched to WIRED Layer-2 Bridge (br-lan includes $WAN_DEV, 2.4GHz Ch 11)"
+}
+
+switch_to_wifi() {
+    log "WAN cable unplugged from $WAN_DEV -> switching to WIFI relayd failover (2.4GHz Ch 6)"
+    uci -q del_list network.@device[0].ports="$WAN_DEV"
+    uci set network.lan.ipaddr="192.168.2.1"
+    uci set network.lan.netmask="255.255.255.0"
+    uci -q delete network.lan.gateway
+    uci -q delete network.lan.dns
+    uci -q delete network.wwan.disabled
+    uci -q delete network.wwan.device
+    uci -q delete network.repeater_bridge.disabled
+    uci commit network
+
+    uci -q delete wireless.$STA_SEC.disabled
+    uci set wireless.radio0.channel="6"
+    uci commit wireless
+
+    /etc/init.d/network reload
+    wifi reload radio0
+    sleep 3
+    ensure_wan_up
+    /etc/init.d/relayd restart 2>/dev/null
+    log "Switched to WIFI relayd failover ($STA_SEC, 2.4GHz Ch 6)"
+}
+
+ensure_wan_up
+sleep 1
+MODE="$(current_mode)"
+log "Started (initial mode: $MODE, wan carrier: $(get_carrier))"
+
+CHANGE_COUNT=0
+while true; do
+    CARRIER="$(get_carrier)"
+    MODE="$(current_mode)"
+
+    if [ "$CARRIER" = "1" ] && [ "$MODE" != "wired" ]; then
+        CHANGE_COUNT=$((CHANGE_COUNT + 1))
+        if [ "$CHANGE_COUNT" -ge 2 ]; then
+            switch_to_wired
+            CHANGE_COUNT=0
+        fi
+    elif [ "$CARRIER" = "0" ] && [ "$MODE" != "wifi" ]; then
+        CHANGE_COUNT=$((CHANGE_COUNT + 1))
+        if [ "$CHANGE_COUNT" -ge 2 ]; then
+            switch_to_wifi
+            CHANGE_COUNT=0
+        fi
+    else
+        CHANGE_COUNT=0
+    fi
+
+    sleep "$POLL_INTERVAL"
+done

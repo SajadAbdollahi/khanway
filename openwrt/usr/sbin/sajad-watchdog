@@ -1,0 +1,53 @@
+#!/bin/sh
+# Ultra-lightweight health check & watchdog for Sajad Tunnel & OpenWrt services
+
+INTERVAL=30
+STALE_TEST=0
+
+log() {
+    logger -t sajad-watchdog "$1"
+}
+
+log "Started health check watchdog (interval ${INTERVAL}s)"
+
+while true; do
+    sleep "$INTERVAL"
+
+    # 1. Clean up stuck speedtest or statsquery processes
+    if pgrep -f "/tmp/xray_speedtest.json" >/dev/null 2>&1; then
+        STALE_TEST=$((STALE_TEST + 1))
+        if [ "$STALE_TEST" -ge 2 ]; then
+            log "Killing stuck xray speedtest process"
+            pkill -9 -f "/tmp/xray_speedtest.json" 2>/dev/null
+            rm -f /tmp/xray_speedtest.json
+            STALE_TEST=0
+        fi
+    else
+        STALE_TEST=0
+    fi
+    pkill -9 -f "xray api statsquery" 2>/dev/null || true
+
+    # 2. High load guard (load1 >= 8)
+    LOAD_INT=$(awk "{printf \"%d\", \$1}" /proc/loadavg 2>/dev/null || echo 0)
+    if [ "$LOAD_INT" -ge 8 ]; then
+        log "High load detected ($LOAD_INT) -> cleaning temp test processes"
+        pkill -9 -f "/tmp/xray_speedtest.json" 2>/dev/null
+        rm -f /tmp/xray_speedtest.json
+    fi
+
+    # 3. Ensure critical services are alive
+    pgrep -x uhttpd >/dev/null 2>&1 || {
+        log "uhttpd down -> restarting"
+        /etc/init.d/uhttpd start >/dev/null 2>&1
+    }
+    pgrep -f "/usr/sbin/uplink-auto" >/dev/null 2>&1 || {
+        log "uplink-auto down -> restarting"
+        /etc/init.d/uplink-auto start >/dev/null 2>&1
+    }
+    if ls /etc/rc.d/S*free-vpn-watch >/dev/null 2>&1; then
+        pgrep -f "/usr/sbin/free-vpn-watch" >/dev/null 2>&1 || {
+            log "free-vpn-watch down -> restarting"
+            /etc/init.d/free-vpn-watch start >/dev/null 2>&1
+        }
+    fi
+done
