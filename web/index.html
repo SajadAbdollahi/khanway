@@ -5,9 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="Sajad Tunnel">
+<meta name="apple-mobile-web-app-title" content="Khan War">
 <meta name="theme-color" content="#000000">
-<title>Sajad Tunnel</title>
+<title>Khan War</title>
 <style>
   :root {
     --bg: #000000;
@@ -280,7 +280,7 @@
 
 <div id="loginOverlay" style="display:none;position:fixed;inset:0;z-index:200;background:rgba(8,9,10,.72);backdrop-filter:blur(22px);-webkit-backdrop-filter:blur(22px);align-items:center;justify-content:center;padding:16px;">
   <div class="glass-card" style="max-width:360px;width:100%;padding:24px;">
-    <h2 style="margin:0 0 8px;">🔒 Sajad Tunnel</h2>
+    <h2 style="margin:0 0 8px;">🔒 Khan War</h2>
     <div style="font-size:13px;color:var(--muted);margin-bottom:14px;">Enter panel password to continue (default: admin)</div>
     <input type="password" id="loginPass" placeholder="Password" style="width:100%;background:rgba(8,10,16,.65);color:var(--text);border:1px solid rgba(255,255,255,.18);border-radius:14px;padding:11px 14px;font-size:14px;outline:none;margin-bottom:12px;" onkeydown="if(event.key==='Enter')doLogin()">
     <button class="gbtn primary" style="width:100%;padding:10px;" onclick="doLogin()">Unlock Panel</button>
@@ -289,7 +289,7 @@
 
 <div class="wrap">
   <header class="glass-card">
-    <h1>⚡ Sajad Tunnel <span class="badge">Proxy: SOCKS5 :10808 • HTTP :10809</span> <span id="healthBadge" class="badge on">🛡 Health: OK</span></h1>
+    <h1>⚡ Khan War <span class="badge">Proxy: SOCKS5 :10808 • HTTP :10809</span> <span id="healthBadge" class="badge on">🛡 Health: OK</span></h1>
     <div class="row" style="margin-top:0">
       <button onclick="svc('start')" class="gbtn good">Start</button>
       <button onclick="svc('restart')" class="gbtn">Restart</button>
@@ -712,7 +712,7 @@ async function exportBackup() {
   const blob = new Blob([JSON.stringify(r.backup, null, 2)], { type: "application/json" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
-  a.download = "sajad-tunnel-backup.json";
+  a.download = "khan-war-backup.json";
   a.click();
   toast("Backup downloaded");
 }

@@ -1,12 +1,12 @@
 #!/bin/sh
-# Khanway (Sajad Tunnel) - OpenWrt Installer
+# Khan War - OpenWrt Installer
 # Usage: ./install.sh root@192.168.1.30
 set -e
 
 TARGET="${1:-root@192.168.1.30}"
 ROOT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
-echo "==> Deploying Khanway to $TARGET ..."
+echo "==> Deploying Khan War to $TARGET ..."
 
 ssh -o BatchMode=yes -o ConnectTimeout=8 "$TARGET" "mkdir -p /www/sajad-tunnel/cgi-bin /etc/v2ray-free /etc/nftables.d /etc/sysctl.d"
 
