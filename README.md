@@ -1,6 +1,6 @@
-# ⚡ Khan War
+# ⚡ Khan Way
 
-**Khan War** is an ultra-lightweight, zero-Node.js **OpenWrt Transparent Proxy, Multi-Node Manager, and Smart Failover Suite** with an **iOS Dark Liquid Glass** Web UI (`uhttpd` + `Lua` + `Xray-core` + `nftables` + `Google BBR`).
+**Khan Way** is an ultra-lightweight, zero-Node.js **OpenWrt Transparent Proxy, Multi-Node Manager, and Smart Failover Suite** with an **iOS Dark Liquid Glass** Web UI (`uhttpd` + `Lua` + `Xray-core` + `nftables` + `Google BBR`).
 
 Built specifically for resource-constrained OpenWrt routers (tested on **Google WiFi / IPQ4019**, OpenWrt `23.05.5`), it turns a secondary router into an intelligent dual-mode gateway:
 
@@ -19,7 +19,7 @@ Built specifically for resource-constrained OpenWrt routers (tested on **Google 
 - **On-Demand Xray (`free-vpn-watch`):** Automatically starts `xray-core` only when at least 1 Wi-Fi client is on `free` OR someone connects to the LAN proxy ports (`10808`/`10809`), and stops it ~15 seconds after everyone disconnects.
 - **Health Check Watchdog (`sajad-watchdog`):** Guards against runaway test processes or high CPU load and keeps `uhttpd`, `uplink-auto`, and `free-vpn-watch` alive.
 
-### ⚡ Khan War Web Panel (`:8888`)
+### ⚡ Khan Way Web Panel (`:8888`)
 - **iOS Dark Mode Liquid Glass UI:** Lightweight static HTML/CSS/JS (`~37 KB`), responsive desktop segmented tabs + floating mobile bottom navigation bar (PWA-ready for iOS *Add to Home Screen*).
 - **Multi-Protocol & Subscription Support:**
   - Supports `VLESS` (`XHTTP`, `WS`, `HTTPUpgrade`, `gRPC`, `Reality`, `ML-KEM-768`), `VMess`, `Trojan`, and `Shadowsocks`.
