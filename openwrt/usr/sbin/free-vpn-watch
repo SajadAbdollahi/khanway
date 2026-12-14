@@ -3,12 +3,14 @@ POLL_INTERVAL=2
 STOP_GRACE_POLLS=7
 
 log() { logger -t free-vpn-watch "$1"; }
-get_free_iface() { iwinfo 2>/dev/null | awk '/ESSID: "free"/{print $1; exit}'; }
+get_free_ifaces() { iwinfo 2>/dev/null | awk '/ESSID: "(free|free 5)"/{print $1}'; }
 client_count() {
-    local iface
-    iface="$(get_free_iface)"
-    [ -z "$iface" ] && echo 0 && return
-    iw dev "$iface" station dump 2>/dev/null | grep -c '^Station '
+    local total=0 c iface
+    for iface in $(get_free_ifaces); do
+        c="$(iw dev "$iface" station dump 2>/dev/null | grep -c '^Station ' || echo 0)"
+        total=$((total + c))
+    done
+    echo "$total"
 }
 proxy_active_count() {
     netstat -tn 2>/dev/null | grep -E ':(10808|10809) ' | grep -c ESTABLISHED

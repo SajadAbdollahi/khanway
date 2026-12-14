@@ -481,7 +481,7 @@ local function apply_profile(profile, store)
 end
 
 local function get_free_clients()
-    local p = io.popen("iw dev phy0-ap1 station dump 2>/dev/null | grep -c '^Station ' || echo 0")
+    local p = io.popen("total=0; for d in $(iwinfo 2>/dev/null | awk '/ESSID: \"(free|free 5)\"/{print $1}'); do c=$(iw dev \"$d\" station dump 2>/dev/null | grep -c '^Station ' || echo 0); total=$((total+c)); done; echo $total")
     local cnt = tonumber(p:read("*a") or "0") or 0
     p:close()
     return cnt
@@ -988,6 +988,7 @@ elseif action == "clients" then
 
     local ifaces = {
         { dev = "phy0-ap1", ssid = "free" },
+        { dev = "phy1-ap1", ssid = "free 5" },
         { dev = "phy1-ap0", ssid = "OpenWrt 5GH" },
         { dev = "phy0-ap0", ssid = "OpenWrt-2.4" }
     }
@@ -1158,15 +1159,17 @@ elseif action == "wifi_set" then
     os.execute("uci set wireless.free_wifi.ssid=" .. shell_quote(ssid))
     if key == "" then
         os.execute("uci set wireless.free_wifi.encryption='none'; uci -q delete wireless.free_wifi.key")
+        os.execute("uci -q set wireless.free_wifi_5g.encryption='none'; uci -q delete wireless.free_wifi_5g.key")
     else
         os.execute("uci set wireless.free_wifi.encryption='sae-mixed'; uci set wireless.free_wifi.ieee80211w='1'; uci set wireless.free_wifi.key=" .. shell_quote(key))
+        os.execute("uci -q set wireless.free_wifi_5g.encryption='sae-mixed'; uci -q set wireless.free_wifi_5g.ieee80211w='1'; uci -q set wireless.free_wifi_5g.key=" .. shell_quote(key))
     end
     if en then
-        os.execute("uci -q delete wireless.free_wifi.disabled")
+        os.execute("uci -q delete wireless.free_wifi.disabled; uci -q delete wireless.free_wifi_5g.disabled")
     else
-        os.execute("uci set wireless.free_wifi.disabled='1'")
+        os.execute("uci set wireless.free_wifi.disabled='1'; uci -q set wireless.free_wifi_5g.disabled='1'")
     end
-    os.execute("uci commit wireless && wifi reload radio0 >/dev/null 2>&1")
+    os.execute("uci commit wireless && wifi reload >/dev/null 2>&1")
     send_json({ ok = true, ssid = ssid, enabled = en })
 
 elseif action == "export" then

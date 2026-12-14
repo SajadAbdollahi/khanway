@@ -36,7 +36,7 @@ while true; do
     fi
 
     # 3. Ensure critical services are alive
-    pgrep -x uhttpd >/dev/null 2>&1 || {
+    pgrep -f "/usr/sbin/uhttpd" >/dev/null 2>&1 || {
         log "uhttpd down -> restarting"
         /etc/init.d/uhttpd start >/dev/null 2>&1
     }

@@ -759,12 +759,13 @@ async function loadClients() {
     const opts = ['<option value="">🌐 Public (Auto/Shared)</option>'].concat(
       profs.map(p => `<option value="${esc(p.id)}" ${d.pinned_id === p.id ? 'selected' : ''}>${p.special ? '★ [Special] ' : ''}${esc(p.name)}</option>`)
     ).join("");
-    const pinCtrl = d.ssid === "free"
+    const isFree = (d.ssid === "free" || d.ssid === "free 5");
+    const pinCtrl = isFree
       ? `<select onchange="pinClient('${esc(d.mac)}', this.value)" style="background:rgba(8,10,16,.65);color:var(--text);border:1px solid rgba(255,255,255,.18);border-radius:999px;padding:6px 12px;font-size:12px;max-width:210px;">${opts}</select>`
       : '';
     const proxyBadge = d.using_proxy ? `<span class="badge" style="color:var(--accent);border-color:rgba(96,165,250,.45);background:rgba(96,165,250,.14)">🔌 Proxy (${esc(d.using_proxy)})</span>` : '';
     const blkBadge = d.blocked ? '<span class="badge off">Blocked</span>' : '';
-    const blkBtn = d.ssid === "free"
+    const blkBtn = isFree
       ? `<button class="gbtn ${d.blocked ? 'good' : 'danger'}" onclick="blockClient('${esc(d.mac)}', ${!d.blocked})">${d.blocked ? 'Unblock' : '🚫 Block'}</button>`
       : '';
     return `<div class="glass-sub pitem">
