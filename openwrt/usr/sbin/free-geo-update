@@ -1,0 +1,60 @@
+#!/bin/sh
+# Monthly auto-updater for Iran geoip.dat & geosite.dat (Chocolate4U/Iran-v2ray-rules)
+set -e
+
+log() { logger -t free-geo-update "$1"; }
+
+DEST_DIR="/usr/share/v2ray"
+[ -d "$DEST_DIR" ] || mkdir -p "$DEST_DIR"
+
+GEOIP_URL="https://github.com/Chocolate4U/Iran-v2ray-rules/releases/latest/download/geoip.dat"
+GEOSITE_URL="https://github.com/Chocolate4U/Iran-v2ray-rules/releases/latest/download/geosite.dat"
+
+fetch_file() {
+    local url="$1" out="$2"
+    # Try direct first, then fallback to local SOCKS5 proxy if Xray is running
+    if curl -fsSL --max-time 60 -o "$out" "$url" 2>/dev/null; then
+        return 0
+    fi
+    if netstat -tln 2>/dev/null | grep -q ':10808 '; then
+        curl -fsSL --max-time 60 -x socks5h://127.0.0.1:10808 -o "$out" "$url" 2>/dev/null && return 0
+    fi
+    return 1
+}
+
+TMP_IP="/tmp/geoip.dat.new"
+TMP_SITE="/tmp/geosite.dat.new"
+rm -f "$TMP_IP" "$TMP_SITE"
+
+log "Checking latest Iran geoip.dat & geosite.dat..."
+if ! fetch_file "$GEOIP_URL" "$TMP_IP" || ! fetch_file "$GEOSITE_URL" "$TMP_SITE"; then
+    log "Download failed; keeping existing geo databases"
+    rm -f "$TMP_IP" "$TMP_SITE"
+    exit 1
+fi
+
+SZ_IP="$(wc -c < "$TMP_IP" 2>/dev/null || echo 0)"
+SZ_SITE="$(wc -c < "$TMP_SITE" 2>/dev/null || echo 0)"
+if [ "$SZ_IP" -lt 500000 ] || [ "$SZ_SITE" -lt 500000 ]; then
+    log "Downloaded geo files too small (ip=$SZ_IP site=$SZ_SITE); aborting"
+    rm -f "$TMP_IP" "$TMP_SITE"
+    exit 1
+fi
+
+mv "$TMP_IP" "$DEST_DIR/geoip.dat"
+mv "$TMP_SITE" "$DEST_DIR/geosite.dat"
+# Ensure /usr/share/xray symlinks point to /usr/share/v2ray
+[ -d /usr/share/xray ] || mkdir -p /usr/share/xray
+ln -sf "$DEST_DIR/geoip.dat" /usr/share/xray/geoip.dat
+ln -sf "$DEST_DIR/geosite.dat" /usr/share/xray/geosite.dat
+
+if pgrep -f '/etc/v2ray-free/config.json' >/dev/null 2>&1; then
+    if XRAY_LOCATION_ASSET=/usr/share/xray /usr/bin/xray -test -c /etc/v2ray-free/config.json >/dev/null 2>&1; then
+        /etc/init.d/v2ray-free restart >/dev/null 2>&1 || true
+        log "Updated geoip.dat ($SZ_IP B) & geosite.dat ($SZ_SITE B) and reloaded Xray"
+    else
+        log "Updated geo files but xray -test failed; check config"
+    fi
+else
+    log "Updated geoip.dat ($SZ_IP B) & geosite.dat ($SZ_SITE B)"
+fi

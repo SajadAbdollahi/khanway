@@ -282,6 +282,39 @@ local function profile_to_outbound(profile, tag)
     return ob
 end
 
+local function pick_google_profiles(store)
+    if store.google_route == false then return {} end
+    local list = {}
+    local seen = {}
+    if store.google_id and store.google_id ~= "" then
+        for _, pr in ipairs(store.profiles or {}) do
+            if pr.id == store.google_id and pr.enabled then
+                table.insert(list, pr)
+                seen[pr.id] = true
+                break
+            end
+        end
+    end
+    local cands = {}
+    for _, pr in ipairs(store.profiles or {}) do
+        if pr.enabled and not seen[pr.id] and (pr.google_ok == true or (pr.last_test and pr.last_test.google_ok == true)) then
+            table.insert(cands, pr)
+        end
+    end
+    table.sort(cands, function(a, b)
+        local ca = (a.last_test and a.last_test.google_clean == true) and 1000 or 0
+        local cb = (b.last_test and b.last_test.google_clean == true) and 1000 or 0
+        local sa = ca + ((a.last_test and a.last_test.ok and tonumber(a.last_test.speed_mbps)) or 0.1)
+        local sb = cb + ((b.last_test and b.last_test.ok and tonumber(b.last_test.speed_mbps)) or 0.1)
+        return sa > sb
+    end)
+    for _, pr in ipairs(cands) do
+        if #list >= 3 then break end
+        table.insert(list, pr)
+    end
+    return list
+end
+
 local function build_full_config(store, active_profile)
     local outbounds = {}
     local main_ob, err = profile_to_outbound(active_profile, "pub_1")
@@ -306,6 +339,16 @@ local function build_full_config(store, active_profile)
         end
     end
 
+    local g_list = pick_google_profiles(store)
+    local g_count = 0
+    for i, gp in ipairs(g_list) do
+        local gob = profile_to_outbound(gp, "g_" .. tostring(i))
+        if gob then
+            table.insert(outbounds, gob)
+            g_count = g_count + 1
+        end
+    end
+
     table.insert(outbounds, { tag = "direct", protocol = "freedom", streamSettings = { sockopt = { mark = 255, domainStrategy = "UseIPv4", tcpNoDelay = true } } })
     table.insert(outbounds, { tag = "block", protocol = "blackhole" })
 
@@ -318,6 +361,40 @@ local function build_full_config(store, active_profile)
         table.insert(rules, { type = "field", domain = { "geosite:ir", "ext:iran.dat:ir", "regexp:.*\\.ir$" }, outboundTag = "direct" })
     else
         table.insert(rules, { type = "field", ip = { "geoip:private" }, outboundTag = "direct" })
+    end
+    if g_count > 0 then
+        local g_rule = {
+            type = "field",
+            domain = {
+                "geosite:google",
+                "domain:gemini.google.com",
+                "domain:aistudio.google.com",
+                "domain:generativelanguage.googleapis.com",
+                "domain:labs.google",
+                "domain:notebooklm.google.com",
+                "domain:antigravity.google",
+                "domain:firebase.google.com",
+                "domain:cloud.google.com",
+                "domain:developers.google.com",
+                "domain:play.google.com",
+                "domain:android.com",
+                "domain:openai.com",
+                "domain:chatgpt.com",
+                "domain:oaistatic.com",
+                "domain:oaiusercontent.com",
+                "domain:anthropic.com",
+                "domain:claude.ai",
+                "domain:perplexity.ai",
+                "domain:cursor.com",
+                "domain:cursor.sh"
+            }
+        }
+        if g_count > 1 then
+            g_rule.balancerTag = "g_bal"
+        else
+            g_rule.outboundTag = "g_1"
+        end
+        table.insert(rules, g_rule)
     end
 
     local mac_map = get_mac_ip_map()
@@ -348,23 +425,38 @@ local function build_full_config(store, active_profile)
 
     table.insert(rules, { type = "field", inboundTag = { "api" }, outboundTag = "api" })
     local routing_obj = { domainStrategy = "IPIfNonMatch", rules = rules }
-    local observatory_obj = nil
+    local balancers = {}
+    local obs_selectors = {}
     if pub_count > 1 then
         table.insert(rules, { type = "field", network = "tcp,udp", balancerTag = "pub_bal" })
-        routing_obj.balancers = {{
+        table.insert(balancers, {
             tag = "pub_bal",
             selector = { "pub_" },
             strategy = { type = "leastLoad" },
             fallbackTag = "pub_1"
-        }}
+        })
+        table.insert(obs_selectors, "pub_")
+    else
+        table.insert(rules, { type = "field", network = "tcp,udp", outboundTag = "pub_1" })
+    end
+    if g_count > 1 then
+        table.insert(balancers, {
+            tag = "g_bal",
+            selector = { "g_" },
+            strategy = { type = "leastPing" },
+            fallbackTag = "g_1"
+        })
+        table.insert(obs_selectors, "g_")
+    end
+    if #balancers > 0 then routing_obj.balancers = balancers end
+    local observatory_obj = nil
+    if #obs_selectors > 0 then
         observatory_obj = {
-            subjectSelector = { "pub_" },
+            subjectSelector = obs_selectors,
             probeURL = "https://www.gstatic.com/generate_204",
             probeInterval = "45s",
             enableConcurrency = true
         }
-    else
-        table.insert(rules, { type = "field", network = "tcp,udp", outboundTag = "pub_1" })
     end
 
     local cfg = {
@@ -481,7 +573,7 @@ local function apply_profile(profile, store)
 end
 
 local function get_free_clients()
-    local p = io.popen("total=0; for d in $(iwinfo 2>/dev/null | awk '/ESSID: \"(free|free 5)\"/{print $1}'); do c=$(iw dev \"$d\" station dump 2>/dev/null | grep -c '^Station ' || echo 0); total=$((total+c)); done; echo $total")
+    local p = io.popen("total=0; for d in $(iwinfo 2>/dev/null | awk '/ESSID: \"(free|free 5)\"/{print $1}'); do c=$(iw dev \"$d\" station dump 2>/dev/null | grep -c '^Station '); total=$((total+${c:-0})); done; echo $total")
     local cnt = tonumber(p:read("*a") or "0") or 0
     p:close()
     return cnt
@@ -492,6 +584,10 @@ local function is_running(pat)
 end
 
 local function get_status(store)
+    local g_list = pick_google_profiles(store)
+    local eff_g = g_list[1]
+    local g_names = {}
+    for _, gp in ipairs(g_list) do table.insert(g_names, gp.name) end
     local slim = {}
     for _, p in ipairs(store.profiles) do
         table.insert(slim, {
@@ -504,6 +600,8 @@ local function get_status(store)
             port = p.port,
             enabled = p.enabled,
             special = (p.special == true),
+            google_ok = (p.google_ok == true or (p.last_test and p.last_test.google_ok == true)),
+            google_clean = (p.last_test and p.last_test.google_clean == true),
             last_test = p.last_test
         })
     end
@@ -521,6 +619,11 @@ local function get_status(store)
         auto_switch = store.auto_switch,
         adblock = store.adblock,
         multi_balance = store.multi_balance,
+        google_route = (store.google_route ~= false),
+        google_id = store.google_id,
+        effective_google_id = eff_g and eff_g.id or nil,
+        effective_google_name = (#g_names > 0) and table.concat(g_names, " → ") or nil,
+        effective_google_count = #g_list,
         auth_enabled = (store.panel_pass ~= nil and store.panel_pass ~= ""),
         subscriptions = store.subscriptions,
         client_pins = store.client_pins,
@@ -570,9 +673,9 @@ local function get_xray_stats()
                 dir_dl = dir_dl + val
             elseif name == "outbound>>>direct>>>traffic>>>uplink" then
                 dir_ul = dir_ul + val
-            elseif name:match("^outbound>>>proxy>>>traffic>>>downlink$") or name:match("^outbound>>>pub_.*>>>traffic>>>downlink$") or name:match("^outbound>>>pin_.*>>>traffic>>>downlink$") then
+            elseif name:match("^outbound>>>proxy>>>traffic>>>downlink$") or name:match("^outbound>>>pub_.*>>>traffic>>>downlink$") or name:match("^outbound>>>pin_.*>>>traffic>>>downlink$") or name:match("^outbound>>>g_.*>>>traffic>>>downlink$") then
                 tun_dl = tun_dl + val
-            elseif name:match("^outbound>>>proxy>>>traffic>>>uplink$") or name:match("^outbound>>>pub_.*>>>traffic>>>uplink$") or name:match("^outbound>>>pin_.*>>>traffic>>>uplink$") then
+            elseif name:match("^outbound>>>proxy>>>traffic>>>uplink$") or name:match("^outbound>>>pub_.*>>>traffic>>>uplink$") or name:match("^outbound>>>pin_.*>>>traffic>>>uplink$") or name:match("^outbound>>>g_.*>>>traffic>>>uplink$") then
                 tun_ul = tun_ul + val
             end
         end
@@ -835,6 +938,26 @@ elseif action == "toggle" then
     save_store(store)
     send_json(get_status(store))
 
+elseif action == "toggle_google" then
+    local id = body.id
+    if not id or id == "" then return send_json({ ok = false, error = "Missing id" }) end
+    if store.google_id == id then
+        store.google_id = nil
+    else
+        store.google_id = id
+        store.google_route = true
+        for _, p in ipairs(store.profiles) do
+            if p.id == id then p.google_ok = true break end
+        end
+    end
+    save_store(store)
+    if store.active_id then
+        for _, p in ipairs(store.profiles) do
+            if p.id == store.active_id and p.enabled then apply_profile(p, store) break end
+        end
+    end
+    send_json(get_status(store))
+
 elseif action == "toggle_special" then
     local id = body.id
     local found = nil
@@ -922,6 +1045,17 @@ elseif action == "service" then
                 end
             end
         end
+    elseif cmd == "google_route" then
+        store.google_route = (store.google_route == false)
+        save_store(store)
+        if store.active_id then
+            for _, p in ipairs(store.profiles) do
+                if p.id == store.active_id and p.enabled then
+                    apply_profile(p, store)
+                    break
+                end
+            end
+        end
     elseif cmd == "iran_bypass" then
         store.iran_bypass = not store.iran_bypass
         save_store(store)
@@ -960,24 +1094,37 @@ elseif action == "test" then
         routing = { rules = {{ type = "field", inboundTag = { "in" }, outboundTag = "proxy" }} }
     }
     write_file("/tmp/xray_speedtest.json", json.stringify(test_cfg))
-    local p = io.popen("pkill -f '/tmp/xray_speedtest.json' 2>/dev/null || true; /usr/bin/xray -test -c /tmp/xray_speedtest.json >/dev/null 2>&1 || { rm -f /tmp/xray_speedtest.json; exit 0; }; /usr/bin/xray run -c /tmp/xray_speedtest.json </dev/null >/dev/null 2>&1 & XPID=$!; for i in 1 2 3 4; do kill -0 $XPID 2>/dev/null || break; netstat -tln 2>/dev/null | grep -q ':10899 ' && break; sleep 1; done; curl -sS --max-time 8 -x socks5h://127.0.0.1:10899 -o /dev/null -w \"%{http_code} %{time_starttransfer} %{speed_download}\" \"https://speed.cloudflare.com/__down?bytes=500000\" 2>/dev/null; kill $XPID 2>/dev/null || true; rm -f /tmp/xray_speedtest.json")
+    local p = io.popen("pkill -f '/tmp/xray_speedtest.json' 2>/dev/null || true; /usr/bin/xray -test -c /tmp/xray_speedtest.json >/dev/null 2>&1 || { rm -f /tmp/xray_speedtest.json; exit 0; }; /usr/bin/xray run -c /tmp/xray_speedtest.json </dev/null >/dev/null 2>&1 & XPID=$!; for i in 1 2 3 4; do kill -0 $XPID 2>/dev/null || break; netstat -tln 2>/dev/null | grep -q ':10899 ' && break; sleep 1; done; SPD=$(curl -sS --max-time 10 -x socks5h://127.0.0.1:10899 -o /dev/null -w '%{http_code} %{time_starttransfer} %{speed_download}' 'https://speed.cloudflare.com/__down?bytes=2000000' 2>/dev/null); GAI=$(curl -sS --max-time 4 -x socks5h://127.0.0.1:10899 -o /dev/null -w '%{http_code}|%{redirect_url}' 'https://aistudio.google.com/' 2>/dev/null); GEM=$(curl -sS --max-time 4 -x socks5h://127.0.0.1:10899 -o /dev/null -w '%{http_code}|%{redirect_url}' 'https://gemini.google.com/app' 2>/dev/null); echo \"$SPD\"; echo \"$GAI\"; echo \"$GEM\"; kill $XPID 2>/dev/null || true; rm -f /tmp/xray_speedtest.json")
     local out = p:read("*a") or ""
     p:close()
-    local code, ttfb, spd = out:match("^(%d+)%s+([%d%.]+)%s+([%d%.]+)")
+    local l1, l2, l3 = out:match("^([^\r\n]*)\r?\n?([^\r\n]*)\r?\n?([^\r\n]*)")
+    local code, ttfb, spd = (l1 or ""):match("^(%d+)%s+([%d%.]+)%s+([%d%.]+)")
+    local gai_code, gai_red = (l2 or ""):match("^(%d+)|(.*)$")
+    local gem_code, gem_red = (l3 or ""):match("^(%d+)|(.*)$")
+    gai_red = (gai_red or ""):lower()
+    gem_red = (gem_red or ""):lower()
+    local google_ok = (gai_code == "200" or gai_code == "301" or gai_code == "302") and not gai_red:find("sorry") and not gai_red:find("unavailable") and not gai_red:find("unsupported")
+    local google_clean = google_ok and (gem_code == "200" or gem_code == "301" or gem_code == "302") and not gem_red:find("sorry") and not gem_red:find("unavailable")
     local result
     if code == "200" then
         result = {
             ok = true,
             ttfb_ms = math.floor((tonumber(ttfb) or 0) * 1000),
             speed_mbps = tonumber(string.format("%.2f", ((tonumber(spd) or 0) * 8) / 1000000)),
+            google_ok = google_ok,
+            google_clean = google_clean,
             tested_at = os.date("%H:%M")
         }
+        found.google_ok = google_ok
     else
         result = {
             ok = false,
             error = "Timeout or unreachable",
+            google_ok = false,
+            google_clean = false,
             tested_at = os.date("%H:%M")
         }
+        found.google_ok = false
     end
     found.last_test = result
     save_store(store)
@@ -1147,30 +1294,48 @@ elseif action == "wifi_get" then
         ok = true,
         ssid = uget("wireless.free_wifi.ssid"),
         key = uget("wireless.free_wifi.key"),
-        enabled = (uget("wireless.free_wifi.disabled") ~= "1")
+        enabled = (uget("wireless.free_wifi.disabled") ~= "1"),
+        ssid_5g = uget("wireless.free_wifi_5g.ssid"),
+        key_5g = uget("wireless.free_wifi_5g.key"),
+        enabled_5g = (uget("wireless.free_wifi_5g.ssid") ~= "" and uget("wireless.free_wifi_5g.disabled") ~= "1")
     })
 
 elseif action == "wifi_set" then
     local ssid = (body.ssid or ""):gsub("^%s+", ""):gsub("%s+$", "")
     local key  = (body.key or "")
     local en   = (body.enabled ~= false)
-    if ssid == "" then return send_json({ ok = false, error = "SSID cannot be empty" }) end
-    if key ~= "" and #key < 8 then return send_json({ ok = false, error = "Password must be at least 8 characters (or empty for open Wi-Fi)" }) end
+    local ssid5 = (body.ssid_5g or ""):gsub("^%s+", ""):gsub("%s+$", "")
+    local key5  = (body.key_5g ~= nil) and tostring(body.key_5g) or key
+    local en5   = (body.enabled_5g ~= nil) and (body.enabled_5g ~= false) or en
+    if ssid == "" then return send_json({ ok = false, error = "2.4 GHz SSID cannot be empty" }) end
+    if key ~= "" and #key < 8 then return send_json({ ok = false, error = "2.4 GHz password must be at least 8 characters (or empty for open)" }) end
+    if ssid5 ~= "" and key5 ~= "" and #key5 < 8 then return send_json({ ok = false, error = "5 GHz password must be at least 8 characters (or empty for open)" }) end
     os.execute("uci set wireless.free_wifi.ssid=" .. shell_quote(ssid))
     if key == "" then
         os.execute("uci set wireless.free_wifi.encryption='none'; uci -q delete wireless.free_wifi.key")
-        os.execute("uci -q set wireless.free_wifi_5g.encryption='none'; uci -q delete wireless.free_wifi_5g.key")
     else
         os.execute("uci set wireless.free_wifi.encryption='sae-mixed'; uci set wireless.free_wifi.ieee80211w='1'; uci set wireless.free_wifi.key=" .. shell_quote(key))
-        os.execute("uci -q set wireless.free_wifi_5g.encryption='sae-mixed'; uci -q set wireless.free_wifi_5g.ieee80211w='1'; uci -q set wireless.free_wifi_5g.key=" .. shell_quote(key))
     end
     if en then
-        os.execute("uci -q delete wireless.free_wifi.disabled; uci -q delete wireless.free_wifi_5g.disabled")
+        os.execute("uci -q delete wireless.free_wifi.disabled")
     else
-        os.execute("uci set wireless.free_wifi.disabled='1'; uci -q set wireless.free_wifi_5g.disabled='1'")
+        os.execute("uci set wireless.free_wifi.disabled='1'")
+    end
+    if ssid5 ~= "" then
+        os.execute("uci -q set wireless.free_wifi_5g.ssid=" .. shell_quote(ssid5))
+        if key5 == "" then
+            os.execute("uci -q set wireless.free_wifi_5g.encryption='none'; uci -q delete wireless.free_wifi_5g.key")
+        else
+            os.execute("uci -q set wireless.free_wifi_5g.encryption='sae-mixed'; uci -q set wireless.free_wifi_5g.ieee80211w='1'; uci -q set wireless.free_wifi_5g.key=" .. shell_quote(key5))
+        end
+        if en5 then
+            os.execute("uci -q delete wireless.free_wifi_5g.disabled")
+        else
+            os.execute("uci -q set wireless.free_wifi_5g.disabled='1'")
+        end
     end
     os.execute("uci commit wireless && wifi reload >/dev/null 2>&1")
-    send_json({ ok = true, ssid = ssid, enabled = en })
+    send_json({ ok = true, ssid = ssid, enabled = en, ssid_5g = ssid5, enabled_5g = en5 })
 
 elseif action == "export" then
     send_json({ ok = true, backup = store })
@@ -1185,12 +1350,63 @@ elseif action == "import" then
     send_json(get_status(store))
 
 elseif action == "logs" then
-    local p = io.popen("logread 2>/dev/null | grep -iE 'xray|free-vpn-watch|free-auto-switch|uplink-auto|sajad-watchdog|free-sub-update' | tail -n 45")
+    local p = io.popen("logread 2>/dev/null | grep -iE 'xray|free-vpn-watch|free-auto-switch|uplink-auto|sajad-watchdog|free-sub-update|mobinnet-refresh' | tail -n 45")
     local raw = p:read("*a") or ""
     p:close()
     local lines = {}
     for l in raw:gmatch("[^\r\n]+") do table.insert(lines, l) end
     send_json({ ok = true, lines = lines })
+
+elseif action == "mobinnet_get" then
+    local p = io.popen("/usr/sbin/mobinnet-auto-refresh status 2>/dev/null")
+    local raw = p and p:read("*a") or ""
+    if p then p:close() end
+    local res = json.parse(raw) or { ok = false, error = "Unable to read MobinNet status" }
+    if res.config then res.config.password = nil end
+    send_json(res)
+
+elseif action == "mobinnet_set" then
+    local cfg_path = "/etc/v2ray-free/mobinnet.json"
+    local cur = {}
+    local rf = io.open(cfg_path, "r")
+    if rf then
+        cur = json.parse(rf:read("*a") or "") or {}
+        rf:close()
+    end
+    cur.enabled = (body.enabled == true)
+    cur.modem_ip = (type(body.modem_ip) == "string" and body.modem_ip ~= "") and body.modem_ip or (cur.modem_ip or "192.168.1.1")
+    cur.username = (type(body.username) == "string" and body.username ~= "") and body.username or (cur.username or "admin")
+    if type(body.password) == "string" and body.password ~= "" then cur.password = body.password else cur.password = cur.password or "admin" end
+    cur.min_mbps = math.max(0.5, tonumber(body.min_mbps) or cur.min_mbps or 5.0)
+    cur.check_interval_min = math.max(5, tonumber(body.check_interval_min) or cur.check_interval_min or 10)
+    cur.cooldown_min = math.max(10, tonumber(body.cooldown_min) or cur.cooldown_min or 30)
+    cur.max_daily = math.max(1, tonumber(body.max_daily) or cur.max_daily or 6)
+    cur.mode = (body.mode == "reboot") and "reboot" or "reconnect"
+    cur.nightly_reboot = (body.nightly_reboot == true)
+    cur.nightly_hour = math.min(23, math.max(0, tonumber(body.nightly_hour) or cur.nightly_hour or 4))
+    local wf = io.open(cfg_path .. ".tmp", "w")
+    if wf then
+        wf:write(json.stringify(cur, true))
+        wf:close()
+        os.rename(cfg_path .. ".tmp", cfg_path)
+    end
+    cur.password = nil
+    send_json({ ok = true, config = cur })
+
+elseif action == "mobinnet_test" then
+    local p = io.popen("/usr/sbin/mobinnet-auto-refresh test 2>/dev/null")
+    local raw = p and p:read("*a") or ""
+    if p then p:close() end
+    local res = json.parse(raw) or { ok = false, error = "Speed test failed" }
+    send_json(res)
+
+elseif action == "mobinnet_refresh" then
+    local mode = (body.mode == "reboot") and "reboot" or "reconnect"
+    local p = io.popen("/usr/sbin/mobinnet-auto-refresh refresh " .. mode .. " 2>/dev/null")
+    local raw = p and p:read("*a") or ""
+    if p then p:close() end
+    local res = json.parse(raw) or { ok = false, error = "Refresh failed" }
+    send_json(res)
 else
     send_json({ ok = false, error = "Unknown action" })
 end

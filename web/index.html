@@ -335,6 +335,10 @@
         <div class="lbl">Multi-Node Balance (Top 3)</div>
         <div class="val"><span id="multiBalState">...</span><button class="gbtn" onclick="svc('multi_balance_toggle')">Toggle</button></div>
       </div>
+      <div class="glass-card stat">
+        <div class="lbl">G Google &amp; AI Sanctions Route</div>
+        <div class="val"><span id="googleRouteState">...</span><button class="gbtn" onclick="svc('google_route')">Toggle</button></div>
+      </div>
     </div>
 
     <div class="glass-card section">
@@ -392,13 +396,61 @@
 
   <div id="tabSettings" style="display:none">
     <div class="glass-card section">
-      <h2>📶 "free" Wi-Fi Settings</h2>
-      <div class="row" style="margin-top:0;">
-        <input type="text" id="wifiSsid" placeholder="SSID (e.g. free)" style="flex:1;min-width:160px;">
-        <input type="text" id="wifiKey" placeholder="Password (min 8 chars, empty = open)" style="flex:1;min-width:200px;">
+      <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px;">
+        <h2 style="margin:0;">📡 MobinNet Auto-Refresh (Speed Guard)</h2>
+        <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+          <span id="mbSpeedBadge" class="badge">Direct: —</span>
+          <span id="mbCountBadge" class="badge">Today: 0/6</span>
+        </div>
+      </div>
+      <div id="mbStatusLine" style="font-size:12px;color:var(--muted);margin-bottom:10px;">Automatically refreshes the Huawei B612 data session when direct MobinNet speed drops below threshold (TD-LTE settings are never touched).</div>
+      <div class="row" style="margin-top:0;gap:10px;flex-wrap:wrap;align-items:center;">
+        <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--text);cursor:pointer;">
+          <input type="checkbox" id="mbEnabled" checked> Auto-Refresh ON
+        </label>
+        <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--muted);">
+          Min Mbps <input type="number" id="mbMinMbps" step="0.5" min="0.5" max="100" value="5" style="width:68px;padding:6px 8px;">
+        </label>
+        <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--muted);">
+          Check (m) <input type="number" id="mbInterval" min="5" max="120" value="10" style="width:64px;padding:6px 8px;">
+        </label>
+        <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--muted);">
+          Cooldown (m) <input type="number" id="mbCooldown" min="10" max="240" value="30" style="width:68px;padding:6px 8px;">
+        </label>
+        <select id="mbMode" style="background:rgba(8,10,16,.65);color:var(--text);border:1px solid rgba(255,255,255,.18);border-radius:12px;padding:7px 10px;font-size:12.5px;">
+          <option value="reconnect">Fast Data Reconnect (~8s)</option>
+          <option value="reboot">Full Modem Reboot (~60s)</option>
+        </select>
+        <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--muted);cursor:pointer;">
+          <input type="checkbox" id="mbNightly"> Nightly Reboot (04:00)
+        </label>
+      </div>
+      <div class="row" style="margin-top:12px;">
+        <button class="gbtn primary" onclick="saveMobinnet()">Save Auto-Refresh</button>
+        <button id="btnMbTest" class="gbtn" onclick="testMobinnet(this)">⚡ Test Direct Speed</button>
+        <button id="btnMbRefresh" class="gbtn warn" onclick="refreshMobinnet(this)">🔄 Refresh MobinNet Now</button>
+      </div>
+    </div>
+
+    <div class="glass-card section">
+      <h2>📶 VPN Wi-Fi Settings (2.4 GHz &amp; 5 GHz)</h2>
+      <div class="row" style="margin-top:0;align-items:center;">
+        <span class="badge" style="min-width:66px;text-align:center;">2.4 GHz</span>
+        <input type="text" id="wifiSsid" placeholder="2.4 GHz SSID (e.g. free)" style="flex:1;min-width:150px;">
+        <input type="text" id="wifiKey" placeholder="Password (min 8 chars, empty = open)" style="flex:1;min-width:190px;">
         <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--muted);cursor:pointer;">
           <input type="checkbox" id="wifiEnabled" checked> Enabled
         </label>
+      </div>
+      <div class="row" style="margin-top:10px;align-items:center;">
+        <span class="badge on" style="min-width:66px;text-align:center;">5 GHz</span>
+        <input type="text" id="wifiSsid5" placeholder="5 GHz SSID (e.g. free 5)" style="flex:1;min-width:150px;">
+        <input type="text" id="wifiKey5" placeholder="Password (min 8 chars, empty = open)" style="flex:1;min-width:190px;">
+        <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--muted);cursor:pointer;">
+          <input type="checkbox" id="wifiEnabled5" checked> Enabled
+        </label>
+      </div>
+      <div class="row" style="margin-top:12px;">
         <button class="gbtn primary" onclick="saveWifi()">Save &amp; Reload Wi-Fi</button>
       </div>
     </div>
@@ -509,6 +561,13 @@ function render(s) {
   document.getElementById("autoSwitchState").innerHTML = s.auto_switch ? '<span class="badge on">ON</span>' : '<span class="badge off">OFF</span>';
   document.getElementById("adblockState").innerHTML = s.adblock ? '<span class="badge on">ON</span>' : '<span class="badge off">OFF</span>';
   document.getElementById("multiBalState").innerHTML = s.multi_balance ? '<span class="badge on">ON</span>' : '<span class="badge off">OFF</span>';
+  const gEl = document.getElementById("googleRouteState");
+  if (gEl) {
+    const gc = Number(s.effective_google_count || 0);
+    if (!s.google_route) gEl.innerHTML = '<span class="badge off">OFF</span>';
+    else if (s.effective_google_name) gEl.innerHTML = `<span class="badge" style="color:#38bdf8;border-color:rgba(56,189,248,.55);background:rgba(56,189,248,.16);font-weight:700;" title="${esc(s.effective_google_name)}">G ${s.google_id ? 'Pinned' : 'Auto'}${gc > 1 ? ' (' + gc + 'x)' : ''}</span>`;
+    else gEl.innerHTML = '<span class="badge" style="color:var(--amber);border-color:rgba(251,191,36,.45);">Auto (Run Test)</span>';
+  }
 
   const subs = s.subscriptions || [];
   const subMap = {};
@@ -542,17 +601,23 @@ function render(s) {
   list.sort((a, b) => score(b) - score(a));
   const renderCard = p => {
     const isAct = p.id === s.active_id;
+    const isGPin = p.id === s.google_id;
+    const isGEff = s.google_route && p.id === s.effective_google_id;
     const cls = isAct && p.enabled ? "glass-sub pitem active" : "glass-sub pitem";
     const statusBadge = !p.enabled ? '<span class="badge off">Disabled</span>' : (isAct ? '<span class="badge on">Active (Public)</span>' : '');
     const spBadge = p.special ? '<span class="badge" style="color:var(--amber);border-color:rgba(251,191,36,.45);background:rgba(251,191,36,.14)">★ Special</span>' : '';
+    const gBadge = isGEff
+      ? `<span class="badge" style="color:#38bdf8;border-color:rgba(56,189,248,.65);background:rgba(56,189,248,.22);font-weight:700;" title="Active Google/AI Sanctions Route">G${isGPin ? ' ★' : ' Auto'}</span>`
+      : (p.google_ok ? '<span class="badge" style="color:#38bdf8;border-color:rgba(56,189,248,.45);background:rgba(56,189,248,.12);font-weight:700;" title="Passes Google &amp; AI Sanctions">G</span>' : '');
     const subBadge = (p.sub_id && subMap[p.sub_id]) ? `<span class="badge">📡 ${esc(subMap[p.sub_id])}</span>` : '';
     return `<div class="${cls}">
       <div class="pinfo">
-        <div class="pname">${esc(p.name)} <span class="badge">${esc(p.protocol)}</span> ${subBadge} <span id="pill_${p.id}">${renderSpeedPill(p.id)}</span> ${spBadge} ${statusBadge}</div>
+        <div class="pname">${esc(p.name)} <span class="badge">${esc(p.protocol)}</span> ${subBadge} <span id="pill_${p.id}">${renderSpeedPill(p.id)}</span> ${gBadge} ${spBadge} ${statusBadge}</div>
         <div class="pmeta">${esc(p.host)}:${p.port} • ${esc(p.transport)} <span id="test_${p.id}">${renderTestBadge(p.id)}</span></div>
       </div>
       <div class="pactions">
         <button class="gbtn" onclick="testProf('${p.id}', this)">⚡ Test</button>
+        <button class="gbtn" style="${isGPin ? 'border-color:rgba(56,189,248,.65);color:#38bdf8;' : ''}" onclick="toggleGoogle('${p.id}')" title="Pin/Unpin as Google &amp; AI Sanctions Route">${isGPin ? '✓ G' : 'G'}</button>
         <button class="gbtn" onclick="toggleSpecial('${p.id}')">${p.special ? 'Make Public' : '★ Special'}</button>
         ${(isAct && p.enabled) || p.special ? '' : `<button class="gbtn good" onclick="activate('${p.id}')">Use Public</button>`}
         <button class="gbtn warn" onclick="toggle('${p.id}')">${p.enabled ? 'Disable' : 'Enable'}</button>
@@ -609,6 +674,7 @@ async function addConfig() {
 async function activate(id) { toast("Activating..."); render(await call("activate", { id })); toast("Activated!"); }
 async function toggle(id) { toast("Updating..."); render(await call("toggle", { id })); toast("Updated"); }
 async function toggleSpecial(id) { toast("Updating role..."); render(await call("toggle_special", { id })); toast("Updated"); }
+async function toggleGoogle(id) { toast("Updating Google/AI route..."); render(await call("toggle_google", { id })); toast("Google/AI route updated"); }
 async function pinClient(mac, profile_id) {
   toast("Applying client connection...");
   const r = await call("pin_client", { mac, profile_id });
@@ -688,7 +754,70 @@ function switchTab(tab) {
   document.getElementById("mnavClients").className = "mnav-btn" + (tab === "clients" ? " active" : "");
   document.getElementById("mnavSettings").className = "mnav-btn" + (tab === "settings" ? " active" : "");
   if (tab === "clients") loadClients();
-  if (tab === "settings") { loadWifi(); loadLogs(); }
+  if (tab === "settings") { loadMobinnet(); loadWifi(); loadLogs(); }
+}
+function renderMobinnet(d) {
+  if (!d || !d.ok) return;
+  const c = d.config || {};
+  const s = d.state || {};
+  if (d.config) {
+    document.getElementById("mbEnabled").checked = !!c.enabled;
+    document.getElementById("mbMinMbps").value = c.min_mbps ?? 5;
+    document.getElementById("mbInterval").value = c.check_interval_min ?? 10;
+    document.getElementById("mbCooldown").value = c.cooldown_min ?? 30;
+    document.getElementById("mbMode").value = c.mode === "reboot" ? "reboot" : "reconnect";
+    document.getElementById("mbNightly").checked = !!c.nightly_reboot;
+  }
+  const sb = document.getElementById("mbSpeedBadge");
+  if (s.last_check) {
+    const mb = Number(s.last_mbps || 0);
+    const min = Number(document.getElementById("mbMinMbps").value || 5);
+    sb.className = "badge " + (mb >= min ? "on" : "off");
+    sb.textContent = `Direct: ${mb.toFixed(2)} Mbps (${s.last_ttfb_ms || 0} ms)`;
+  }
+  const maxD = (d.config && c.max_daily) ? c.max_daily : 6;
+  document.getElementById("mbCountBadge").textContent = `Today: ${s.daily_count || 0}/${maxD}`;
+  const parts = [];
+  if (s.last_check) parts.push("Last check: " + new Date(s.last_check * 1000).toLocaleTimeString());
+  if (s.last_refresh) parts.push("Last refresh: " + new Date(s.last_refresh * 1000).toLocaleTimeString() + (s.last_refresh_reason ? " (" + s.last_refresh_reason + ")" : ""));
+  if (s.last_error) parts.push("Note: " + s.last_error);
+  if (parts.length) document.getElementById("mbStatusLine").textContent = parts.join(" • ");
+}
+async function loadMobinnet() {
+  renderMobinnet(await call("mobinnet_get"));
+}
+async function saveMobinnet() {
+  const payload = {
+    enabled: document.getElementById("mbEnabled").checked,
+    min_mbps: parseFloat(document.getElementById("mbMinMbps").value) || 5,
+    check_interval_min: parseInt(document.getElementById("mbInterval").value, 10) || 10,
+    cooldown_min: parseInt(document.getElementById("mbCooldown").value, 10) || 30,
+    mode: document.getElementById("mbMode").value,
+    nightly_reboot: document.getElementById("mbNightly").checked,
+  };
+  const r = await call("mobinnet_set", payload);
+  if (r && r.ok) { toast("MobinNet Auto-Refresh saved!"); loadMobinnet(); }
+  else toast((r && r.error) || "Save failed", true);
+}
+async function testMobinnet(btn) {
+  btn.disabled = true;
+  toast("Testing direct MobinNet speed...");
+  try {
+    const r = await call("mobinnet_test");
+    if (r && r.ok) { toast(`Direct speed: ${Number(r.mbps).toFixed(2)} Mbps (${r.ttfb_ms} ms)`); renderMobinnet({ ok: true, state: r.state }); }
+    else toast((r && r.error) || "Test failed", true);
+  } finally { btn.disabled = false; }
+}
+async function refreshMobinnet(btn) {
+  const mode = document.getElementById("mbMode").value;
+  if (!confirm(mode === "reboot" ? "Soft-reboot MobinNet modem now (~60s downtime)?" : "Refresh MobinNet mobile data session now (~8s)?")) return;
+  btn.disabled = true;
+  toast(mode === "reboot" ? "Rebooting MobinNet modem..." : "Refreshing MobinNet session (~15s)...");
+  try {
+    const r = await call("mobinnet_refresh", { mode });
+    if (r && r.ok) { toast(r.message || "MobinNet refreshed!"); renderMobinnet({ ok: true, state: r.state }); loadLogs(); }
+    else toast((r && r.error) || "Refresh failed", true);
+  } finally { btn.disabled = false; }
 }
 async function loadWifi() {
   const w = await call("wifi_get");
@@ -696,14 +825,20 @@ async function loadWifi() {
   document.getElementById("wifiSsid").value = w.ssid || "";
   document.getElementById("wifiKey").value = w.key || "";
   document.getElementById("wifiEnabled").checked = !!w.enabled;
+  document.getElementById("wifiSsid5").value = w.ssid_5g || "";
+  document.getElementById("wifiKey5").value = w.key_5g || "";
+  document.getElementById("wifiEnabled5").checked = !!w.enabled_5g;
 }
 async function saveWifi() {
   const ssid = document.getElementById("wifiSsid").value.trim();
   const key = document.getElementById("wifiKey").value;
   const enabled = document.getElementById("wifiEnabled").checked;
+  const ssid_5g = document.getElementById("wifiSsid5").value.trim();
+  const key_5g = document.getElementById("wifiKey5").value;
+  const enabled_5g = document.getElementById("wifiEnabled5").checked;
   toast("Saving & reloading Wi-Fi...");
-  const r = await call("wifi_set", { ssid, key, enabled });
-  if (r.ok) toast("Wi-Fi updated!");
+  const r = await call("wifi_set", { ssid, key, enabled, ssid_5g, key_5g, enabled_5g });
+  if (r.ok) toast("Wi-Fi 2.4 GHz & 5 GHz updated!");
   else toast(r.error || "Failed", true);
 }
 async function exportBackup() {

@@ -1,0 +1,376 @@
+#!/usr/bin/lua
+local json = require("luci.jsonc")
+
+local CFG_PATH   = "/etc/v2ray-free/mobinnet.json"
+local STATE_PATH = "/tmp/mobinnet_refresh_state.json"
+local LOCK_FILE  = "/tmp/mobinnet_refresh.lock"
+
+local function log_msg(msg)
+    os.execute("logger -t mobinnet-refresh " .. string.format("%q", msg))
+end
+
+local function read_file(p)
+    local f = io.open(p, "r")
+    if not f then return nil end
+    local s = f:read("*a")
+    f:close()
+    return s
+end
+
+local function write_file(p, s)
+    local tmp = p .. ".tmp"
+    local f = io.open(tmp, "w")
+    if not f then return false end
+    f:write(s)
+    f:close()
+    os.rename(tmp, p)
+    return true
+end
+
+local function load_cfg()
+    local raw = read_file(CFG_PATH)
+    local c = raw and json.parse(raw) or {}
+    if type(c) ~= "table" then c = {} end
+    if c.enabled == nil then c.enabled = true end
+    c.modem_ip = c.modem_ip or "192.168.1.1"
+    c.username = c.username or "admin"
+    c.password = c.password or "admin"
+    c.min_mbps = tonumber(c.min_mbps) or 5.0
+    c.check_interval_min = tonumber(c.check_interval_min) or 10
+    c.cooldown_min = tonumber(c.cooldown_min) or 30
+    c.max_daily = tonumber(c.max_daily) or 6
+    c.mode = (c.mode == "reboot") and "reboot" or "reconnect"
+    if c.nightly_reboot == nil then c.nightly_reboot = false end
+    c.nightly_hour = tonumber(c.nightly_hour) or 4
+    return c
+end
+
+local function save_cfg(c)
+    write_file(CFG_PATH, json.stringify(c, true))
+end
+
+local function load_state()
+    local raw = read_file(STATE_PATH)
+    local s = raw and json.parse(raw) or {}
+    if type(s) ~= "table" then s = {} end
+    s.last_check = tonumber(s.last_check) or 0
+    s.last_mbps = tonumber(s.last_mbps) or 0
+    s.last_ttfb_ms = tonumber(s.last_ttfb_ms) or 0
+    s.last_refresh = tonumber(s.last_refresh) or 0
+    s.last_refresh_reason = s.last_refresh_reason or ""
+    s.last_after_mbps = tonumber(s.last_after_mbps) or 0
+    s.low_streak = tonumber(s.low_streak) or 0
+    s.daily_date = s.daily_date or ""
+    s.daily_count = tonumber(s.daily_count) or 0
+    s.nightly_done_date = s.nightly_done_date or ""
+    s.busy = s.busy == true
+    s.last_error = s.last_error or ""
+    local today = os.date("%Y-%m-%d")
+    if s.daily_date ~= today then
+        s.daily_date = today
+        s.daily_count = 0
+    end
+    return s
+end
+
+local function save_state(s)
+    write_file(STATE_PATH, json.stringify(s, true))
+end
+
+local function sh_quote(str)
+    return "'" .. tostring(str):gsub("'", "'\\''") .. "'"
+end
+
+local function cmd_out(cmd)
+    local p = io.popen(cmd, "r")
+    if not p then return "" end
+    local out = p:read("*a") or ""
+    p:close()
+    return out
+end
+
+local function get_rx_bytes()
+    local raw = read_file("/sys/class/net/eth0/statistics/rx_bytes") or read_file("/sys/class/net/br-lan/statistics/rx_bytes")
+    return tonumber(raw) or 0
+end
+
+local function current_rx_mbps()
+    local b1 = get_rx_bytes()
+    os.execute("sleep 2")
+    local b2 = get_rx_bytes()
+    if b2 <= b1 then return 0 end
+    return ((b2 - b1) * 8) / (2 * 1000000)
+end
+
+local function measure_speed()
+    -- Lightweight 1.5MB direct test (bypasses VPN since router itself uses main routing table)
+    local out = cmd_out("curl -sS -m 10 --connect-timeout 4 -o /dev/null -w '%{http_code} %{time_starttransfer} %{speed_download}' 'https://speed.cloudflare.com/__down?bytes=1500000' 2>/dev/null")
+    local code, ttfb, bps = out:match("^(%d+)%s+([%d%.]+)%s+([%d%.]+)")
+    code = tonumber(code) or 0
+    ttfb = tonumber(ttfb) or 0
+    bps = tonumber(bps) or 0
+    local mbps = math.floor((bps * 8 / 1000000) * 100 + 0.5) / 100
+    local ttfb_ms = math.floor(ttfb * 1000 + 0.5)
+    return code, mbps, ttfb_ms
+end
+
+local function huawei_login(ip, user, pass)
+    local url_base = "http://" .. ip
+    local xml = cmd_out("curl -sS -m 5 " .. sh_quote(url_base .. "/api/webserver/SesTokInfo") .. " 2>/dev/null")
+    local ses = xml:match("<SesInfo>([^<]+)</SesInfo>")
+    local tok = xml:match("<TokInfo>([^<]+)</TokInfo>")
+    if not ses or not tok then
+        return nil, nil, "Cannot reach modem SesTokInfo at " .. ip
+    end
+
+    local pw_sha = cmd_out("printf %s " .. sh_quote(pass) .. " | sha256sum | awk '{print $1}'"):gsub("%s+", "")
+    local pw_b64 = cmd_out("printf %s " .. sh_quote(pw_sha) .. " | base64 | tr -d '\\n'")
+    local full_sha = cmd_out("printf %s " .. sh_quote(user .. pw_b64 .. tok) .. " | sha256sum | awk '{print $1}'"):gsub("%s+", "")
+    local full_b64 = cmd_out("printf %s " .. sh_quote(full_sha) .. " | base64 | tr -d '\\n'")
+
+    local body = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><request><Username>" .. user .. "</Username><Password>" .. full_b64 .. "</Password><password_type>4</password_type></request>"
+    local resp = cmd_out(
+        "curl -sS -m 6 -i -b " .. sh_quote("SessionID=" .. ses) ..
+        " -H " .. sh_quote("__RequestVerificationToken: " .. tok) ..
+        " -H 'Content-Type: application/xml'" ..
+        " -d " .. sh_quote(body) ..
+        " " .. sh_quote(url_base .. "/api/user/login") .. " 2>/dev/null"
+    )
+    if not resp:find("<response>OK</response>", 1, true) then
+        return nil, nil, "Modem login failed"
+    end
+
+    local new_ses = resp:match("[Ss]et%-[Cc]ookie:%s*SessionID=([^;\r\n]+)") or ses
+    local t1 = resp:match("__RequestVerificationTokenone:%s*([^\r\n]+)")
+    local t2 = resp:match("__RequestVerificationTokentwo:%s*([^\r\n]+)")
+    if not t1 then
+        local all = resp:match("__RequestVerificationToken:%s*([^\r\n]+)") or ""
+        t1, t2 = all:match("^([^#]+)#?([^#]*)")
+    end
+    return new_ses, { t1, t2 }, nil
+end
+
+local function huawei_post(ip, ses, tok, path, xml_body)
+    local resp = cmd_out(
+        "curl -sS -m 6 -i -b " .. sh_quote("SessionID=" .. ses) ..
+        " -H " .. sh_quote("__RequestVerificationToken: " .. tok) ..
+        " -H 'Content-Type: application/xml'" ..
+        " -d " .. sh_quote(xml_body) ..
+        " " .. sh_quote("http://" .. ip .. path) .. " 2>/dev/null"
+    )
+    local ok = resp:find("<response>OK</response>", 1, true) ~= nil
+    local next_tok = resp:match("__RequestVerificationToken:%s*([^\r\n]+)")
+    return ok, next_tok, resp
+end
+
+local function do_refresh(cfg, state, mode_override, reason)
+    local mode = mode_override or cfg.mode
+    state.busy = true
+    state.last_error = ""
+    save_state(state)
+
+    local ses, toks, err = huawei_login(cfg.modem_ip, cfg.username, cfg.password)
+    if not ses or not toks or not toks[1] then
+        state.busy = false
+        state.last_error = err or "Login error"
+        save_state(state)
+        log_msg("Refresh failed: " .. state.last_error)
+        return false, state.last_error
+    end
+
+    if mode == "reboot" then
+        log_msg("Triggering Huawei modem soft reboot (" .. reason .. ")")
+        local ok = huawei_post(cfg.modem_ip, ses, toks[1], "/api/device/control", "<?xml version=\"1.0\" encoding=\"UTF-8\"?><request><Control>1</Control></request>")
+        if not ok then
+            state.busy = false
+            state.last_error = "Reboot API rejected"
+            save_state(state)
+            log_msg("Modem reboot rejected")
+            return false, state.last_error
+        end
+        state.last_refresh = os.time()
+        state.last_refresh_reason = reason .. " (reboot)"
+        state.daily_count = state.daily_count + 1
+        state.low_streak = 0
+        state.busy = false
+        save_state(state)
+        return true, "Modem reboot initiated (~60s)"
+    else
+        log_msg("Refreshing MobinNet mobile data session (" .. reason .. ")")
+        local ok1, next_tok = huawei_post(cfg.modem_ip, ses, toks[1], "/api/dialup/mobile-dataswitch", "<?xml version=\"1.0\" encoding=\"UTF-8\"?><request><dataswitch>0</dataswitch></request>")
+        if not ok1 then
+            state.busy = false
+            state.last_error = "Mobile data OFF failed"
+            save_state(state)
+            log_msg("Mobile data OFF failed")
+            return false, state.last_error
+        end
+        os.execute("sleep 4")
+        local tok2 = next_tok or toks[2]
+        if not tok2 or tok2 == "" then
+            local ses2, toks2 = huawei_login(cfg.modem_ip, cfg.username, cfg.password)
+            if ses2 and toks2 then ses = ses2; tok2 = toks2[1] end
+        end
+        local ok2 = huawei_post(cfg.modem_ip, ses, tok2, "/api/dialup/mobile-dataswitch", "<?xml version=\"1.0\" encoding=\"UTF-8\"?><request><dataswitch>1</dataswitch></request>")
+        if not ok2 then
+            os.execute("sleep 3")
+            local ses3, toks3 = huawei_login(cfg.modem_ip, cfg.username, cfg.password)
+            if ses3 and toks3 and toks3[1] then
+                ok2 = huawei_post(cfg.modem_ip, ses3, toks3[1], "/api/dialup/mobile-dataswitch", "<?xml version=\"1.0\" encoding=\"UTF-8\"?><request><dataswitch>1</dataswitch></request>")
+            end
+        end
+
+        state.last_refresh = os.time()
+        state.last_refresh_reason = reason .. " (reconnect)"
+        state.daily_count = state.daily_count + 1
+        state.low_streak = 0
+
+        -- Wait 8s for new IP/session to settle, then re-test speed
+        os.execute("sleep 8")
+        local code, mbps, ttfb_ms = measure_speed()
+        if code == 200 then
+            state.last_mbps = mbps
+            state.last_after_mbps = mbps
+            state.last_ttfb_ms = ttfb_ms
+            state.last_check = os.time()
+        end
+        state.busy = false
+        state.last_error = ok2 and "" or "Mobile data ON retry needed"
+        save_state(state)
+        log_msg(string.format("MobinNet session refreshed -> new speed: %.2f Mbps (ttfb %dms)", state.last_mbps, state.last_ttfb_ms))
+        return ok2, string.format("Refreshed (%.2f Mbps)", state.last_mbps)
+    end
+end
+
+local function acquire_lock()
+    local existing = read_file(LOCK_FILE)
+    if existing then
+        local ts = tonumber(existing) or 0
+        if os.time() - ts < 180 then return false end
+    end
+    write_file(LOCK_FILE, tostring(os.time()))
+    return true
+end
+
+local function release_lock()
+    os.remove(LOCK_FILE)
+end
+
+local cmd = arg[1] or "status"
+local cfg = load_cfg()
+if not read_file(CFG_PATH) then save_cfg(cfg) end
+local state = load_state()
+
+if cmd == "status" then
+    print(json.stringify({ ok = true, config = cfg, state = state }))
+    os.exit(0)
+end
+
+if not acquire_lock() then
+    print(json.stringify({ ok = false, error = "Another check/refresh is already running", config = cfg, state = state }))
+    os.exit(0)
+end
+
+local ok_exec, err_exec = pcall(function()
+    if cmd == "test" then
+        local code, mbps, ttfb_ms = measure_speed()
+        state.last_check = os.time()
+        if code == 200 then
+            state.last_mbps = mbps
+            state.last_ttfb_ms = ttfb_ms
+            state.last_error = ""
+        else
+            state.last_error = "Speed test failed (HTTP " .. tostring(code) .. ")"
+        end
+        save_state(state)
+        print(json.stringify({ ok = (code == 200), code = code, mbps = mbps, ttfb_ms = ttfb_ms, state = state }))
+
+    elseif cmd == "refresh" then
+        local mode_arg = arg[2]
+        local ok, msg = do_refresh(cfg, state, mode_arg, "manual")
+        print(json.stringify({ ok = ok, message = msg, state = state }))
+
+    elseif cmd == "check" then
+        if not cfg.enabled then return end
+        local now = os.time()
+
+        -- Optional nightly reboot at configured hour
+        local today = os.date("%Y-%m-%d")
+        local hour = tonumber(os.date("%H")) or 0
+        if cfg.nightly_reboot and hour == cfg.nightly_hour and state.nightly_done_date ~= today then
+            state.nightly_done_date = today
+            save_state(state)
+            do_refresh(cfg, state, "reboot", "nightly")
+            return
+        end
+
+        if (now - state.last_check) < (cfg.check_interval_min * 60 - 15) then
+            return
+        end
+
+        -- If active traffic is already flowing fast (> 4 Mbps), skip test & reset streak
+        local live_rx = current_rx_mbps()
+        if live_rx >= math.min(cfg.min_mbps, 4.0) then
+            state.last_check = now
+            state.low_streak = 0
+            save_state(state)
+            return
+        end
+
+        local code, mbps, ttfb_ms = measure_speed()
+        state.last_check = now
+        if code == 200 then
+            state.last_mbps = mbps
+            state.last_ttfb_ms = ttfb_ms
+            state.last_error = ""
+        else
+            state.last_mbps = 0
+            state.last_error = "Direct test failed (HTTP " .. tostring(code) .. ")"
+        end
+
+        if code == 200 and mbps >= cfg.min_mbps then
+            state.low_streak = 0
+            save_state(state)
+            return
+        end
+
+        -- Speed is below threshold: confirm once more after 40s before taking action
+        state.low_streak = state.low_streak + 1
+        save_state(state)
+        log_msg(string.format("Low direct speed detected: %.2f Mbps (< %.1f Mbps). Confirming in 40s...", mbps, cfg.min_mbps))
+        os.execute("sleep 40")
+
+        local code2, mbps2, ttfb2 = measure_speed()
+        state.last_check = os.time()
+        if code2 == 200 then
+            state.last_mbps = mbps2
+            state.last_ttfb_ms = ttfb2
+        end
+        if code2 == 200 and mbps2 >= cfg.min_mbps then
+            state.low_streak = 0
+            save_state(state)
+            log_msg(string.format("Recovered on re-check: %.2f Mbps - skipping refresh", mbps2))
+            return
+        end
+
+        -- Check cooldown and daily cap
+        if (os.time() - state.last_refresh) < (cfg.cooldown_min * 60) then
+            save_state(state)
+            log_msg("Low speed confirmed but inside cooldown window - skipping refresh")
+            return
+        end
+        if state.daily_count >= cfg.max_daily then
+            save_state(state)
+            log_msg("Low speed confirmed but daily refresh cap reached (" .. tostring(cfg.max_daily) .. ")")
+            return
+        end
+
+        do_refresh(cfg, state, cfg.mode, string.format("auto %.1fMbps<%.1fMbps", mbps2, cfg.min_mbps))
+    end
+end)
+
+release_lock()
+if not ok_exec then
+    log_msg("Error: " .. tostring(err_exec))
+    print(json.stringify({ ok = false, error = tostring(err_exec) }))
+end
