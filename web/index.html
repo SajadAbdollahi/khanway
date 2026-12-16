@@ -617,7 +617,6 @@ function render(s) {
       </div>
       <div class="pactions">
         <button class="gbtn" onclick="testProf('${p.id}', this)">⚡ Test</button>
-        <button class="gbtn" style="${isGPin ? 'border-color:rgba(56,189,248,.65);color:#38bdf8;' : ''}" onclick="toggleGoogle('${p.id}')" title="Pin/Unpin as Google &amp; AI Sanctions Route">${isGPin ? '✓ G' : 'G'}</button>
         <button class="gbtn" onclick="toggleSpecial('${p.id}')">${p.special ? 'Make Public' : '★ Special'}</button>
         ${(isAct && p.enabled) || p.special ? '' : `<button class="gbtn good" onclick="activate('${p.id}')">Use Public</button>`}
         <button class="gbtn warn" onclick="toggle('${p.id}')">${p.enabled ? 'Disable' : 'Enable'}</button>
