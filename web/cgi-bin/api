@@ -1107,7 +1107,7 @@ elseif action == "test" then
     local gem_cc, gem_blocked = l4:match('^"([a-zA-Z][a-zA-Z])","en"|(%d+)$')
     local gl = (gem_cc or ""):upper()
     local banned_gl = { IR=true, RU=true, BY=true, CN=true, HK=true, KP=true, SY=true, CU=true, AF=true, VE=true }
-    local gl_ok = (gl == "" or not banned_gl[gl])
+    local gl_ok = (gl ~= "" and not banned_gl[gl])
     local gem_ok = (gem_code == "200") and (tonumber(gem_blocked or "0") == 0) and not gem_url:find("sorry") and not gem_url:find("unavailable") and not gem_url:find("unsupported")
     local google_ok = gapi_ok and gl_ok and gem_ok
     local google_clean = google_ok and (gl ~= "")
