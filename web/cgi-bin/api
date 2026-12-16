@@ -1094,17 +1094,23 @@ elseif action == "test" then
         routing = { rules = {{ type = "field", inboundTag = { "in" }, outboundTag = "proxy" }} }
     }
     write_file("/tmp/xray_speedtest.json", json.stringify(test_cfg))
-    local p = io.popen("pkill -f '/tmp/xray_speedtest.json' 2>/dev/null || true; /usr/bin/xray -test -c /tmp/xray_speedtest.json >/dev/null 2>&1 || { rm -f /tmp/xray_speedtest.json; exit 0; }; /usr/bin/xray run -c /tmp/xray_speedtest.json </dev/null >/dev/null 2>&1 & XPID=$!; for i in 1 2 3 4; do kill -0 $XPID 2>/dev/null || break; netstat -tln 2>/dev/null | grep -q ':10899 ' && break; sleep 1; done; SPD=$(curl -sS --max-time 10 -x socks5h://127.0.0.1:10899 -o /dev/null -w '%{http_code} %{time_starttransfer} %{speed_download}' 'https://speed.cloudflare.com/__down?bytes=2000000' 2>/dev/null); GAI=$(curl -sS --max-time 4 -x socks5h://127.0.0.1:10899 -o /dev/null -w '%{http_code}|%{redirect_url}' 'https://aistudio.google.com/' 2>/dev/null); GEM=$(curl -sS --max-time 4 -x socks5h://127.0.0.1:10899 -o /dev/null -w '%{http_code}|%{redirect_url}' 'https://gemini.google.com/app' 2>/dev/null); echo \"$SPD\"; echo \"$GAI\"; echo \"$GEM\"; kill $XPID 2>/dev/null || true; rm -f /tmp/xray_speedtest.json")
+    local p = io.popen("pkill -f '/tmp/xray_speedtest.json' 2>/dev/null || true; /usr/bin/xray -test -c /tmp/xray_speedtest.json >/dev/null 2>&1 || { rm -f /tmp/xray_speedtest.json; exit 0; }; /usr/bin/xray run -c /tmp/xray_speedtest.json </dev/null >/dev/null 2>&1 & XPID=$!; for i in 1 2 3 4; do kill -0 $XPID 2>/dev/null || break; netstat -tln 2>/dev/null | grep -q ':10899 ' && break; sleep 1; done; SPD=$(curl -sS --max-time 10 -x socks5h://127.0.0.1:10899 -o /dev/null -w '%{http_code} %{time_starttransfer} %{speed_download}' 'https://speed.cloudflare.com/__down?bytes=2000000' 2>/dev/null); GAPI=$(curl -sS --max-time 5 -x socks5h://127.0.0.1:10899 'https://generativelanguage.googleapis.com/v1beta/models?key=test' 2>/dev/null | tr -d '\\r\\n' | head -c 300); GEMH=$(curl -sS -L --max-time 6 -x socks5h://127.0.0.1:10899 -A 'Mozilla/5.0' -o /tmp/gem_chk.html -w '%{http_code}|%{url_effective}' 'https://gemini.google.com/app' 2>/dev/null); GEMC=$(grep -ioE '\"[a-z]{2}\",\"en\"' /tmp/gem_chk.html 2>/dev/null | head -n 1); GEMB=$(grep -iEc 'isn.t currently supported|not available in your country|not supported in your country' /tmp/gem_chk.html 2>/dev/null || echo 0); rm -f /tmp/gem_chk.html; echo \"$SPD\"; echo \"$GAPI\"; echo \"$GEMH\"; echo \"$GEMC|$GEMB\"; kill $XPID 2>/dev/null || true; rm -f /tmp/xray_speedtest.json")
     local out = p:read("*a") or ""
     p:close()
-    local l1, l2, l3 = out:match("^([^\r\n]*)\r?\n?([^\r\n]*)\r?\n?([^\r\n]*)")
-    local code, ttfb, spd = (l1 or ""):match("^(%d+)%s+([%d%.]+)%s+([%d%.]+)")
-    local gai_code, gai_red = (l2 or ""):match("^(%d+)|(.*)$")
-    local gem_code, gem_red = (l3 or ""):match("^(%d+)|(.*)$")
-    gai_red = (gai_red or ""):lower()
-    gem_red = (gem_red or ""):lower()
-    local google_ok = (gai_code == "200" or gai_code == "301" or gai_code == "302") and not gai_red:find("sorry") and not gai_red:find("unavailable") and not gai_red:find("unsupported")
-    local google_clean = google_ok and (gem_code == "200" or gem_code == "301" or gem_code == "302") and not gem_red:find("sorry") and not gem_red:find("unavailable")
+    local lines = {}
+    for ln in out:gmatch("[^\r\n]+") do table.insert(lines, ln) end
+    local l1, l2, l3, l4 = lines[1] or "", lines[2] or "", lines[3] or "", lines[4] or ""
+    local code, ttfb, spd = l1:match("^(%d+)%s+([%d%.]+)%s+([%d%.]+)")
+    local gapi_ok = l2:find("API_KEY_INVALID", 1, true) ~= nil and not l2:lower():find("location is not supported", 1, true)
+    local gem_code, gem_url = l3:match("^(%d+)|(.*)$")
+    gem_url = (gem_url or ""):lower()
+    local gem_cc, gem_blocked = l4:match('^"([a-zA-Z][a-zA-Z])","en"|(%d+)$')
+    local gl = (gem_cc or ""):upper()
+    local banned_gl = { IR=true, RU=true, BY=true, CN=true, HK=true, KP=true, SY=true, CU=true, AF=true, VE=true }
+    local gl_ok = (gl == "" or not banned_gl[gl])
+    local gem_ok = (gem_code == "200") and (tonumber(gem_blocked or "0") == 0) and not gem_url:find("sorry") and not gem_url:find("unavailable") and not gem_url:find("unsupported")
+    local google_ok = gapi_ok and gl_ok and gem_ok
+    local google_clean = google_ok and (gl ~= "")
     local result
     if code == "200" then
         result = {
@@ -1113,6 +1119,7 @@ elseif action == "test" then
             speed_mbps = tonumber(string.format("%.2f", ((tonumber(spd) or 0) * 8) / 1000000)),
             google_ok = google_ok,
             google_clean = google_clean,
+            google_gl = gl,
             tested_at = os.date("%H:%M")
         }
         found.google_ok = google_ok
@@ -1122,6 +1129,7 @@ elseif action == "test" then
             error = "Timeout or unreachable",
             google_ok = false,
             google_clean = false,
+            google_gl = gl,
             tested_at = os.date("%H:%M")
         }
         found.google_ok = false
