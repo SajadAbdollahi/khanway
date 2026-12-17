@@ -336,6 +336,10 @@
         <div class="val"><span id="multiBalState">...</span><button class="gbtn" onclick="svc('multi_balance_toggle')">Toggle</button></div>
       </div>
       <div class="glass-card stat">
+        <div class="lbl">Dual-WAN Boost (LAN + 5GHz)</div>
+        <div class="val"><span id="dualWanState">...</span><button class="gbtn" onclick="svc('dual_wan_toggle')">Toggle</button></div>
+      </div>
+      <div class="glass-card stat">
         <div class="lbl">G Google &amp; AI Sanctions Route</div>
         <div class="val"><span id="googleRouteState">...</span><button class="gbtn" onclick="svc('google_route')">Toggle</button></div>
       </div>
@@ -561,6 +565,12 @@ function render(s) {
   document.getElementById("autoSwitchState").innerHTML = s.auto_switch ? '<span class="badge on">ON</span>' : '<span class="badge off">OFF</span>';
   document.getElementById("adblockState").innerHTML = s.adblock ? '<span class="badge on">ON</span>' : '<span class="badge off">OFF</span>';
   document.getElementById("multiBalState").innerHTML = s.multi_balance ? '<span class="badge on">ON</span>' : '<span class="badge off">OFF</span>';
+  const dwEl = document.getElementById("dualWanState");
+  if (dwEl) {
+    if (!s.dual_wan) dwEl.innerHTML = '<span class="badge off">OFF</span>';
+    else if (s.wan5g_up) dwEl.innerHTML = `<span class="badge on" title="${esc(s.wan5g_ssid || '5GHz')} (${esc(s.wan5g_ip || '')})">ON • ${esc(s.wan5g_ssid || '5GHz')}</span>`;
+    else dwEl.innerHTML = '<span class="badge" style="color:var(--amber);border-color:rgba(251,191,36,.45);">Waiting 5GHz</span>';
+  }
   const gEl = document.getElementById("googleRouteState");
   if (gEl) {
     const gc = Number(s.effective_google_count || 0);

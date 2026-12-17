@@ -315,13 +315,41 @@ local function pick_google_profiles(store)
     return list
 end
 
+local function get_wan5g_info()
+    local p = io.popen("ip -4 addr show dev phy1-sta0 2>/dev/null | awk '/inet /{print $2; exit}'")
+    local cidr = p and (p:read("*a") or ""):gsub("%s+", "") or ""
+    if p then p:close() end
+    local ip = cidr:match("^([^/]+)")
+    if not ip or ip == "" then return false, nil, nil end
+    local p2 = io.popen("iwinfo phy1-sta0 info 2>/dev/null | awk -F'\"' '/ESSID:/{print $2; exit}'")
+    local ssid = p2 and (p2:read("*a") or ""):gsub("%s+$", "") or "5GHz WAN"
+    if p2 then p2:close() end
+    return true, ip, ssid
+end
+
 local function build_full_config(store, active_profile)
     local outbounds = {}
+    local w5_up, w5_ip, _ = get_wan5g_info()
+    local use_dual_wan = (store.dual_wan ~= false) and w5_up
+
     local main_ob, err = profile_to_outbound(active_profile, "pub_1")
     if not main_ob then return nil, err end
+    if use_dual_wan then
+        main_ob.streamSettings.sockopt.interface = "br-lan"
+    end
     table.insert(outbounds, main_ob)
 
     local pub_count = 1
+    if use_dual_wan then
+        local w2_ob = profile_to_outbound(active_profile, "pub_2")
+        if w2_ob then
+            w2_ob.sendThrough = w5_ip
+            w2_ob.streamSettings.sockopt.interface = "phy1-sta0"
+            table.insert(outbounds, w2_ob)
+            pub_count = pub_count + 1
+        end
+    end
+
     if store.multi_balance then
         local extras = {}
         for _, pr in ipairs(store.profiles) do
@@ -331,7 +359,7 @@ local function build_full_config(store, active_profile)
         end
         table.sort(extras, function(a, b) return (tonumber(a.last_test.speed_mbps) or 0) > (tonumber(b.last_test.speed_mbps) or 0) end)
         for i = 1, math.min(#extras, 2) do
-            local eob = profile_to_outbound(extras[i], "pub_" .. tostring(i + 1))
+            local eob = profile_to_outbound(extras[i], "pub_" .. tostring(pub_count + 1))
             if eob then
                 table.insert(outbounds, eob)
                 pub_count = pub_count + 1
@@ -344,8 +372,18 @@ local function build_full_config(store, active_profile)
     for i, gp in ipairs(g_list) do
         local gob = profile_to_outbound(gp, "g_" .. tostring(i))
         if gob then
+            if use_dual_wan and i == 1 then gob.streamSettings.sockopt.interface = "br-lan" end
             table.insert(outbounds, gob)
             g_count = g_count + 1
+            if use_dual_wan and #g_list == 1 then
+                local gob2 = profile_to_outbound(gp, "g_2")
+                if gob2 then
+                    gob2.sendThrough = w5_ip
+                    gob2.streamSettings.sockopt.interface = "phy1-sta0"
+                    table.insert(outbounds, gob2)
+                    g_count = g_count + 1
+                end
+            end
         end
     end
 
@@ -606,6 +644,7 @@ local function get_status(store)
         })
     end
     local load1 = (read_file("/proc/loadavg") or "0"):match("^([%d%.]+)") or "0"
+    local w5_up, w5_ip, w5_ssid = get_wan5g_info()
     return {
         ok = true,
         xray_running = is_running("/etc/v2ray-free/config.json"),
@@ -619,6 +658,10 @@ local function get_status(store)
         auto_switch = store.auto_switch,
         adblock = store.adblock,
         multi_balance = store.multi_balance,
+        dual_wan = (store.dual_wan ~= false),
+        wan5g_up = w5_up,
+        wan5g_ip = w5_ip,
+        wan5g_ssid = w5_ssid,
         google_route = (store.google_route ~= false),
         google_id = store.google_id,
         effective_google_id = eff_g and eff_g.id or nil,
@@ -1036,6 +1079,17 @@ elseif action == "service" then
         end
     elseif cmd == "adblock_toggle" then
         store.adblock = not store.adblock
+        save_store(store)
+        if store.active_id then
+            for _, p in ipairs(store.profiles) do
+                if p.id == store.active_id and p.enabled then
+                    apply_profile(p, store)
+                    break
+                end
+            end
+        end
+    elseif cmd == "dual_wan_toggle" then
+        store.dual_wan = (store.dual_wan == false)
         save_store(store)
         if store.active_id then
             for _, p in ipairs(store.profiles) do

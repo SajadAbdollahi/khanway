@@ -1,0 +1,23 @@
+#!/bin/sh
+# Keep per-interface routing table 20 for wan5g (phy1-sta0) cleanly separated from br-lan (even on identical 192.168.1.0/24 subnet)
+[ "$ACTION" = "ifup" ] || [ "$ACTION" = "ifupdate" ] || exit 0
+[ "$INTERFACE" = "wan5g" ] || exit 0
+
+DEV="$(uci -q get network.wan5g.device 2>/dev/null)"
+[ -z "$DEV" ] && DEV="phy1-sta0"
+IP="$(ip -4 addr show dev "$DEV" 2>/dev/null | awk '/inet /{print $2; exit}' | cut -d/ -f1)"
+GW="$(ip route show dev "$DEV" 2>/dev/null | awk '/default via/{print $3; exit}')"
+[ -z "$GW" ] && GW="192.168.1.1"
+NET="$(ip -4 route show dev "$DEV" proto kernel 2>/dev/null | awk '{print $1; exit}')"
+[ -z "$NET" ] && NET="192.168.1.0/24"
+
+if [ -n "$IP" ]; then
+    ip route replace "$NET" dev "$DEV" src "$IP" table 20 2>/dev/null || true
+    ip route replace default via "$GW" dev "$DEV" src "$IP" table 20 2>/dev/null || true
+    while ip rule show | grep -q "lookup 20"; do
+        OLD_SRC="$(ip rule show | awk '/lookup 20/{for(i=1;i<=NF;i++) if($i=="from") print $(i+1); exit}')"
+        [ -n "$OLD_SRC" ] && ip rule del from "$OLD_SRC" table 20 2>/dev/null || break
+    done
+    ip rule add from "$IP" table 20 priority 90 2>/dev/null || true
+    logger -t wan5g-route "Configured table 20 for $DEV ($IP via $GW)"
+fi
