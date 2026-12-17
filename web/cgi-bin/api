@@ -470,7 +470,7 @@ local function build_full_config(store, active_profile)
         table.insert(balancers, {
             tag = "pub_bal",
             selector = { "pub_" },
-            strategy = { type = "leastLoad" },
+            strategy = { type = use_dual_wan and "roundRobin" or "leastLoad" },
             fallbackTag = "pub_1"
         })
         table.insert(obs_selectors, "pub_")
