@@ -1,11 +1,18 @@
 #!/bin/sh
-# Ultra-lightweight health check & watchdog for Sajad Tunnel & OpenWrt services
+# Ultra-lightweight health check & watchdog for Khan Way & OpenWrt services (including SLTE5GH 5GHz STA guard)
 
 INTERVAL=30
 STALE_TEST=0
+SCAN_TICKS=0
 
 log() {
     logger -t sajad-watchdog "$1"
+}
+
+rebuild_xray() {
+    local act
+    act="$(lua -e 'local j=require("luci.jsonc"); local f=io.open("/etc/v2ray-free/profiles.json"); if not f then return end; local s=j.parse(f:read("*a") or ""); f:close(); if s and s.active_id then print(s.active_id) end' 2>/dev/null)"
+    [ -n "$act" ] && curl -sS -m 10 -X POST -H "Content-Type: application/json" -d "{\"id\":\"$act\"}" "http://127.0.0.1:8888/cgi-bin/api?action=activate" >/dev/null 2>&1 || true
 }
 
 log "Started health check watchdog (interval ${INTERVAL}s)"
@@ -49,5 +56,39 @@ while true; do
             log "free-vpn-watch down -> restarting"
             /etc/init.d/free-vpn-watch start >/dev/null 2>&1
         }
+    fi
+
+    # 4. 5GHz STA (SLTE5GH) guard: protect OpenWrt 5GH & free 5 if TP-Link powers off
+    STA_SSID="$(uci -q get wireless.wwan_5g.ssid 2>/dev/null)"
+    if [ -n "$STA_SSID" ]; then
+        STA_DIS="$(uci -q get wireless.wwan_5g.disabled 2>/dev/null || echo 0)"
+        if [ "$STA_DIS" != "1" ]; then
+            SCAN_TICKS=0
+            if ! iw dev phy1-sta0 link 2>/dev/null | grep -q "Connected to"; then
+                sleep 10
+                if ! iw dev phy1-sta0 link 2>/dev/null | grep -q "Connected to"; then
+                    log "$STA_SSID offline -> pausing wwan_5g so OpenWrt 5GH & free 5 stay up"
+                    uci set wireless.wwan_5g.disabled="1"
+                    uci commit wireless
+                    wifi reload radio1 >/dev/null 2>&1
+                    sleep 3
+                    rebuild_xray
+                fi
+            fi
+        else
+            SCAN_TICKS=$((SCAN_TICKS + 1))
+            if [ "$SCAN_TICKS" -ge 4 ]; then
+                SCAN_TICKS=0
+                if iw dev phy1-ap0 scan ssid "$STA_SSID" 2>/dev/null | grep -q "SSID: $STA_SSID"; then
+                    log "$STA_SSID detected online -> re-enabling wwan_5g & Dual-WAN Boost"
+                    uci set wireless.wwan_5g.disabled="0"
+                    uci commit wireless
+                    wifi reload radio1 >/dev/null 2>&1
+                    sleep 8
+                    ACTION=ifup INTERFACE=wan5g /etc/hotplug.d/iface/95-wan5g-table >/dev/null 2>&1 || true
+                    rebuild_xray
+                fi
+            fi
+        fi
     fi
 done
