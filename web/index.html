@@ -583,16 +583,20 @@ function render(s) {
   const subMap = {};
   subs.forEach(sb => subMap[sb.id] = sb.name);
   document.getElementById("subCount").textContent = subs.length;
-  document.getElementById("subs").innerHTML = subs.length ? subs.map(sb => `<div class="glass-sub pitem">
+  document.getElementById("subs").innerHTML = subs.length ? subs.map(sb => {
+    const en = sb.enabled !== false;
+    return `<div class="glass-sub pitem" style="${en ? '' : 'opacity:.6;'}">
     <div class="pinfo">
-      <div class="pname">📡 ${esc(sb.name)}</div>
+      <div class="pname">📡 ${esc(sb.name)} ${en ? '' : '<span class="badge off">Disabled</span>'}</div>
       <div class="pmeta">${esc(sb.url)} • Updated: ${esc(sb.updated || "")}</div>
     </div>
     <div class="pactions">
-      <button class="gbtn primary" onclick="updateSub('${sb.id}', this)">↻ Update</button>
+      ${en ? `<button class="gbtn primary" onclick="updateSub('${sb.id}', this)">↻ Update</button>` : ''}
+      <button class="gbtn warn" onclick="toggleSub('${sb.id}')">${en ? 'Disable' : 'Enable'}</button>
       <button class="gbtn danger" onclick="delSub('${sb.id}')">Delete</button>
     </div>
-  </div>`).join("") : '<div style="color:var(--muted);font-size:13px;">No saved subscriptions yet.</div>';
+  </div>`;
+  }).join("") : '<div style="color:var(--muted);font-size:13px;">No saved subscriptions yet.</div>';
 
   const list = [...(s.profiles || [])];
   window._lastProfiles = list;
@@ -670,6 +674,7 @@ async function updateSub(id, btn) {
   try { const res = await call("sub_update", { id }); render(res); if (res.ok) toast("Updated (" + (res.added || 0) + " nodes)"); }
   finally { btn.disabled = false; }
 }
+async function toggleSub(id) { toast("Updating subscription..."); render(await call("sub_toggle", { id })); toast("Subscription updated"); }
 async function delSub(id) { if (confirm("Delete this subscription and its nodes?")) { render(await call("sub_delete", { id })); toast("Subscription deleted"); } }
 async function addConfig() {
   const input = document.getElementById("uriInput").value.trim();

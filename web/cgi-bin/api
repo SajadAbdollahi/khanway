@@ -282,13 +282,28 @@ local function profile_to_outbound(profile, tag)
     return ob
 end
 
+local function get_disabled_subs(store)
+    local m = {}
+    for _, sb in ipairs(store.subscriptions or {}) do
+        if sb.enabled == false then m[sb.id] = true end
+    end
+    return m
+end
+
+local function is_prof_active_eligible(pr, disabled_subs)
+    if not pr or not pr.enabled then return false end
+    if pr.sub_id and disabled_subs[pr.sub_id] then return false end
+    return true
+end
+
 local function pick_google_profiles(store)
     if store.google_route == false then return {} end
+    local dsubs = get_disabled_subs(store)
     local list = {}
     local seen = {}
     if store.google_id and store.google_id ~= "" then
         for _, pr in ipairs(store.profiles or {}) do
-            if pr.id == store.google_id and pr.enabled then
+            if pr.id == store.google_id and is_prof_active_eligible(pr, dsubs) then
                 table.insert(list, pr)
                 seen[pr.id] = true
                 break
@@ -297,7 +312,7 @@ local function pick_google_profiles(store)
     end
     local cands = {}
     for _, pr in ipairs(store.profiles or {}) do
-        if pr.enabled and not seen[pr.id] and (pr.google_ok == true or (pr.last_test and pr.last_test.google_ok == true)) then
+        if is_prof_active_eligible(pr, dsubs) and not seen[pr.id] and (pr.google_ok == true or (pr.last_test and pr.last_test.google_ok == true)) then
             table.insert(cands, pr)
         end
     end
@@ -350,10 +365,11 @@ local function build_full_config(store, active_profile)
         end
     end
 
+    local dsubs = get_disabled_subs(store)
     if store.multi_balance then
         local extras = {}
         for _, pr in ipairs(store.profiles) do
-            if pr.enabled and not pr.special and pr.id ~= active_profile.id and pr.last_test and pr.last_test.ok and (tonumber(pr.last_test.speed_mbps) or 0) > 0 then
+            if is_prof_active_eligible(pr, dsubs) and not pr.special and pr.id ~= active_profile.id and pr.last_test and pr.last_test.ok and (tonumber(pr.last_test.speed_mbps) or 0) > 0 then
                 table.insert(extras, pr)
             end
         end
@@ -443,7 +459,7 @@ local function build_full_config(store, active_profile)
         if cip and cip ~= "" then
             local pprof = nil
             for _, pr in ipairs(store.profiles) do
-                if pr.id == pid and pr.enabled then pprof = pr break end
+                if pr.id == pid and is_prof_active_eligible(pr, dsubs) then pprof = pr break end
             end
             if pprof then
                 local tag = "pin_" .. pid:gsub("[^%w_]", "_")
@@ -622,26 +638,29 @@ local function is_running(pat)
 end
 
 local function get_status(store)
+    local dsubs = get_disabled_subs(store)
     local g_list = pick_google_profiles(store)
     local eff_g = g_list[1]
     local g_names = {}
     for _, gp in ipairs(g_list) do table.insert(g_names, gp.name) end
     local slim = {}
     for _, p in ipairs(store.profiles) do
-        table.insert(slim, {
-            id = p.id,
-            sub_id = p.sub_id,
-            name = p.name,
-            protocol = p.protocol,
-            transport = p.transport,
-            host = p.host,
-            port = p.port,
-            enabled = p.enabled,
-            special = (p.special == true),
-            google_ok = (p.google_ok == true or (p.last_test and p.last_test.google_ok == true)),
-            google_clean = (p.last_test and p.last_test.google_clean == true),
-            last_test = p.last_test
-        })
+        if not (p.sub_id and dsubs[p.sub_id]) then
+            table.insert(slim, {
+                id = p.id,
+                sub_id = p.sub_id,
+                name = p.name,
+                protocol = p.protocol,
+                transport = p.transport,
+                host = p.host,
+                port = p.port,
+                enabled = p.enabled,
+                special = (p.special == true),
+                google_ok = (p.google_ok == true or (p.last_test and p.last_test.google_ok == true)),
+                google_clean = (p.last_test and p.last_test.google_clean == true),
+                last_test = p.last_test
+            })
+        end
     end
     local load1 = (read_file("/proc/loadavg") or "0"):match("^([%d%.]+)") or "0"
     local w5_up, w5_ip, w5_ssid = get_wan5g_info()
@@ -878,6 +897,38 @@ elseif action == "sub_update" then
     local res = get_status(store)
     res.added = added
     send_json(res)
+
+elseif action == "sub_toggle" then
+    local sub_id = body.id
+    local sub_obj = nil
+    for _, s in ipairs(store.subscriptions) do
+        if s.id == sub_id then sub_obj = s break end
+    end
+    if not sub_obj then return send_json({ ok = false, error = "Subscription not found" }) end
+    sub_obj.enabled = (sub_obj.enabled == false)
+    local dsubs = get_disabled_subs(store)
+    -- If active profile belongs to now-disabled sub, auto-switch to best eligible profile
+    local cur_act = nil
+    for _, p in ipairs(store.profiles) do
+        if p.id == store.active_id then cur_act = p break end
+    end
+    if cur_act and not is_prof_active_eligible(cur_act, dsubs) then
+        local best, best_spd = nil, -1
+        for _, p in ipairs(store.profiles) do
+            if is_prof_active_eligible(p, dsubs) and not p.special then
+                local spd = (p.last_test and p.last_test.ok and tonumber(p.last_test.speed_mbps)) or 0
+                if spd > best_spd then best_spd = spd; best = p end
+            end
+        end
+        if best then
+            store.active_id = best.id
+            apply_profile(best, store)
+        end
+    elseif cur_act and is_prof_active_eligible(cur_act, dsubs) then
+        apply_profile(cur_act, store)
+    end
+    save_store(store)
+    send_json(get_status(store))
 
 elseif action == "sub_delete" then
     local sub_id = body.id
