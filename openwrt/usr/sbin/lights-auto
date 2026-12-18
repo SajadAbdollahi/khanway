@@ -103,6 +103,22 @@ local function get_online_macs()
     return set
 end
 
+local function turn_on_any_off_lights()
+    local p = io.popen("/usr/sbin/miio-light status 2>/dev/null")
+    local raw = p and p:read("*a") or ""
+    if p then p:close() end
+    local res = json.parse(raw)
+    if not res or not res.ok or type(res.lights) ~= "table" then return 0 end
+    local turned = 0
+    for _, l in ipairs(res.lights) do
+        if l.online and l.power == false then
+            os.execute("/usr/sbin/miio-light cmd " .. tostring(l.id) .. " on >/dev/null 2>&1")
+            turned = turned + 1
+        end
+    end
+    return turned
+end
+
 local function are_all_lights_off()
     local p = io.popen("/usr/sbin/miio-light status 2>/dev/null")
     local raw = p and p:read("*a") or ""
@@ -166,15 +182,14 @@ local function step_once(cfg, state)
                     st.left_at = 0
                     if cfg.enabled and gone_for >= away_sec then
                         if sun.is_dark then
-                            local all_off = are_all_lights_off()
-                            if all_off == true then
-                                turn_all_lights("on")
-                                local msg = string.format("Welcome home %s (away %dm, dark) -> both lights ON", key, math.floor(gone_for / 60))
+                            local turned = turn_on_any_off_lights()
+                            if turned > 0 then
+                                local msg = string.format("Welcome home %s (away %dm, dark) -> turned ON %d light(s)", key, math.floor(gone_for / 60), turned)
                                 state.last_event = msg
                                 state.last_event_at = now
                                 log_msg(msg)
                             else
-                                log_msg(string.format("%s returned after %dm (dark), lights already ON -> skipped", key, math.floor(gone_for / 60)))
+                                log_msg(string.format("%s returned after %dm (dark), all lights already ON -> skipped", key, math.floor(gone_for / 60)))
                             end
                         else
                             log_msg(string.format("%s returned after %dm (daytime %s, sunset %s) -> skipped", key, math.floor(gone_for / 60), sun.now, sun.sunset))
