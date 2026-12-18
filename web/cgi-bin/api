@@ -526,7 +526,7 @@ local function build_full_config(store, active_profile)
                 protocol = "dokodemo-door",
                 settings = { network = "tcp,udp", followRedirect = true },
                 streamSettings = { sockopt = { tproxy = "tproxy" } },
-                sniffing = { enabled = true, destOverride = { "http", "tls", "quic" } }
+                sniffing = { enabled = true, destOverride = { "http", "tls", "quic" }, routeOnly = true }
             },
             {
                 tag = "socks-lan",
@@ -534,14 +534,14 @@ local function build_full_config(store, active_profile)
                 listen = "0.0.0.0",
                 protocol = "socks",
                 settings = { auth = "noauth", udp = true },
-                sniffing = { enabled = true, destOverride = { "http", "tls", "quic" } }
+                sniffing = { enabled = true, destOverride = { "http", "tls", "quic" }, routeOnly = true }
             },
             {
                 tag = "http-lan",
                 port = 10809,
                 listen = "0.0.0.0",
                 protocol = "http",
-                sniffing = { enabled = true, destOverride = { "http", "tls", "quic" } }
+                sniffing = { enabled = true, destOverride = { "http", "tls", "quic" }, routeOnly = true }
             },
             {
                 tag = "api",
