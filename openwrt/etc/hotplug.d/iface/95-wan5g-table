@@ -1,5 +1,6 @@
 #!/bin/sh
 # Keep per-interface routing table 20 for wan5g (phy1-sta0) cleanly separated from br-lan (even on identical 192.168.1.0/24 subnet)
+# Also auto-sync Xray config.json if phy1-sta0 receives a new DHCP IP
 [ "$ACTION" = "ifup" ] || [ "$ACTION" = "ifupdate" ] || exit 0
 [ "$INTERFACE" = "wan5g" ] || exit 0
 
@@ -20,4 +21,15 @@ if [ -n "$IP" ]; then
     done
     ip rule add from "$IP" table 20 priority 90 2>/dev/null || true
     logger -t wan5g-route "Configured table 20 for $DEV ($IP via $GW)"
+
+    # If Xray config.json has an older sendThrough IP for phy1-sta0, rebuild Xray immediately
+    if [ -f /etc/v2ray-free/config.json ] && grep -q '"interface": "phy1-sta0"' /etc/v2ray-free/config.json; then
+        if ! grep -q "\"sendThrough\": \"$IP\"" /etc/v2ray-free/config.json; then
+            ACT="$(lua -e 'local j=require("luci.jsonc"); local f=io.open("/etc/v2ray-free/profiles.json"); if not f then return end; local s=j.parse(f:read("*a") or ""); f:close(); if s and s.active_id then print(s.active_id) end' 2>/dev/null)"
+            if [ -n "$ACT" ]; then
+                logger -t wan5g-route "phy1-sta0 IP changed to $IP -> syncing Xray config"
+                curl -sS -m 10 -X POST -H "Content-Type: application/json" -d "{\"id\":\"$ACT\"}" "http://127.0.0.1:8888/cgi-bin/api?action=activate" >/dev/null 2>&1 || true
+            fi
+        fi
+    fi
 fi
