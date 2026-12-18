@@ -1,0 +1,147 @@
+#!/usr/bin/lua
+local json = require("luci.jsonc")
+
+local STATS_PATH = "/etc/v2ray-free/traffic_stats.json"
+
+-- is_ap=true: tx_bytes is client download, rx_bytes is client upload
+-- is_ap=false (ISP uplink): rx_bytes is download from ISP, tx_bytes is upload to ISP
+local INTERFACES = {
+    { key = "isp_lan",   dev = "wan",       label = "MobinNet (LAN Cable)",      group = "isp",  is_ap = false },
+    { key = "isp_5g",    dev = "phy1-sta0", label = "TP-Link / SLTE5GH (5GHz)",  group = "isp",  is_ap = false },
+    { key = "isp_2g",    dev = "phy0-sta0", label = "MobinNet Wi-Fi Failover",   group = "isp",  is_ap = false },
+    { key = "wifi_free", dev = "phy0-ap1",  label = "free (2.4 GHz VPN)",        group = "wifi", is_ap = true },
+    { key = "wifi_f5",   dev = "phy1-ap1",  label = "free 5 (5 GHz VPN)",        group = "wifi", is_ap = true },
+    { key = "wifi_2g",   dev = "phy0-ap0",  label = "OpenWrt-2.4 (LAN)",         group = "wifi", is_ap = true },
+    { key = "wifi_5g",   dev = "phy1-ap0",  label = "OpenWrt 5GH (LAN)",         group = "wifi", is_ap = true },
+}
+
+local function read_num(p)
+    local f = io.open(p, "r")
+    if not f then return nil end
+    local v = tonumber((f:read("*a") or ""):match("(%d+)"))
+    f:close()
+    return v
+end
+
+local function load_stats()
+    local f = io.open(STATS_PATH, "r")
+    if not f then return { items = {} } end
+    local d = json.parse(f:read("*a") or "") or {}
+    f:close()
+    if type(d) ~= "table" then d = {} end
+    if type(d.items) ~= "table" then d.items = {} end
+    return d
+end
+
+local function save_stats(d)
+    local tmp = STATS_PATH .. ".tmp"
+    local f = io.open(tmp, "w")
+    if not f then return false end
+    f:write(json.stringify(d, true))
+    f:close()
+    os.rename(tmp, STATS_PATH)
+    return true
+end
+
+local function read_raw(dev)
+    local rx = read_num("/sys/class/net/" .. dev .. "/statistics/rx_bytes")
+    local tx = read_num("/sys/class/net/" .. dev .. "/statistics/tx_bytes")
+    if not rx or not tx then return false, 0, 0 end
+    return true, rx, tx
+end
+
+local function sync_item(entry, def, now)
+    local up, rx, tx = read_raw(def.dev)
+    local raw_dl = def.is_ap and tx or rx
+    local raw_ul = def.is_ap and rx or tx
+
+    if not entry then
+        -- First-time initialization: seed with current boot counters so existing usage is immediately visible
+        return {
+            acc_dl = up and raw_dl or 0,
+            acc_ul = up and raw_ul or 0,
+            last_raw_dl = up and raw_dl or 0,
+            last_raw_ul = up and raw_ul or 0,
+            reset_at = now,
+        }, up
+    end
+
+    local acc_dl = tonumber(entry.acc_dl) or 0
+    local acc_ul = tonumber(entry.acc_ul) or 0
+    local last_dl = tonumber(entry.last_raw_dl) or 0
+    local last_ul = tonumber(entry.last_raw_ul) or 0
+
+    if up then
+        if raw_dl >= last_dl then
+            acc_dl = acc_dl + (raw_dl - last_dl)
+        else
+            -- Interface reloaded / router rebooted
+            acc_dl = acc_dl + raw_dl
+        end
+        if raw_ul >= last_ul then
+            acc_ul = acc_ul + (raw_ul - last_ul)
+        else
+            acc_ul = acc_ul + raw_ul
+        end
+        last_dl = raw_dl
+        last_ul = raw_ul
+    end
+
+    return {
+        acc_dl = acc_dl,
+        acc_ul = acc_ul,
+        last_raw_dl = last_dl,
+        last_raw_ul = last_ul,
+        reset_at = tonumber(entry.reset_at) or now,
+    }, up
+end
+
+local cmd = arg[1] or "status"
+local target = arg[2] or ""
+local now = os.time()
+local data = load_stats()
+
+if cmd == "reset" then
+    for _, def in ipairs(INTERFACES) do
+        if target == "all" or target == "" or target == def.key then
+            local up, rx, tx = read_raw(def.dev)
+            local raw_dl = def.is_ap and tx or rx
+            local raw_ul = def.is_ap and rx or tx
+            data.items[def.key] = {
+                acc_dl = 0,
+                acc_ul = 0,
+                last_raw_dl = up and raw_dl or 0,
+                last_raw_ul = up and raw_ul or 0,
+                reset_at = now,
+            }
+        end
+    end
+    save_stats(data)
+end
+
+local out_isp, out_wifi = {}, {}
+for _, def in ipairs(INTERFACES) do
+    local updated, up = sync_item(data.items[def.key], def, now)
+    data.items[def.key] = updated
+    -- Show active interfaces or ones with recorded traffic (skip unused failover unless up/has data)
+    if up or updated.acc_dl > 0 or updated.acc_ul > 0 or def.key ~= "isp_2g" then
+        local row = {
+            key = def.key,
+            dev = def.dev,
+            label = def.label,
+            group = def.group,
+            up = up,
+            dl_bytes = updated.acc_dl,
+            ul_bytes = updated.acc_ul,
+            total_bytes = updated.acc_dl + updated.acc_ul,
+            reset_at = updated.reset_at,
+        }
+        if def.group == "isp" then table.insert(out_isp, row) else table.insert(out_wifi, row) end
+    end
+end
+
+if cmd == "update" or not io.open(STATS_PATH, "r") then
+    save_stats(data)
+end
+
+print(json.stringify({ ok = true, isps = out_isp, wifis = out_wifi, updated_at = now }))

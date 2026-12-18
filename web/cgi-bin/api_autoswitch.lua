@@ -13,8 +13,21 @@ if not store or not store.auto_switch or type(store.profiles) ~= "table" or #sto
     os.exit(0)
 end
 
+-- Build set of disabled subscription IDs so disabled subs are NEVER tested or switched to
+local disabled_subs = {}
+for _, sb in ipairs(store.subscriptions or {}) do
+    if sb.enabled == false then disabled_subs[sb.id] = true end
+end
+
+local function is_eligible(pr)
+    if not pr or not pr.enabled or pr.special then return false end
+    if pr.sub_id and disabled_subs[pr.sub_id] then return false end
+    return true
+end
+
 local function test_profile(id)
-    local body = json.stringify({ id = id })
+    -- Use quick=true (400KB) to avoid burning user VPN quota on periodic health checks
+    local body = json.stringify({ id = id, quick = true })
     local cmd = string.format(
         "curl -fsS --max-time 14 -H 'Content-Type: application/json' -d '%s' 'http://127.0.0.1:8888/cgi-bin/api?action=test' 2>/dev/null",
         body:gsub("'", "'\\''")
@@ -30,28 +43,31 @@ local function test_profile(id)
 end
 
 local active_id = store.active_id
+local active_prof = nil
+for _, pr in ipairs(store.profiles) do
+    if pr.id == active_id then active_prof = pr break end
+end
+
 local cur_mbps = 0
-if active_id then
+if active_prof and not (active_prof.sub_id and disabled_subs[active_prof.sub_id]) then
     cur_mbps = test_profile(active_id)
     if cur_mbps < min_mbps then
-        -- Confirm once after 5s to avoid switching on a brief hiccup
         os.execute("sleep 5")
         local confirm_mbps = test_profile(active_id)
         if confirm_mbps > cur_mbps then cur_mbps = confirm_mbps end
     end
 end
 
-if cur_mbps >= min_mbps then
+if cur_mbps >= min_mbps and active_prof and not (active_prof.sub_id and disabled_subs[active_prof.sub_id]) then
     os.exit(0)
 end
 
-print(string.format("Active %s degraded (%.2f Mbps < %.2f Mbps), silently checking top Public nodes...",
+print(string.format("Active %s degraded or disabled (%.2f Mbps < %.2f Mbps), checking top eligible Public nodes...",
     tostring(active_id), cur_mbps, min_mbps))
 
--- Prioritize previously-working Public nodes first, then untested, then others (cap at 5 checks)
 local cands = {}
 for _, pr in ipairs(store.profiles) do
-    if pr.enabled and not pr.special and pr.id ~= active_id then
+    if is_eligible(pr) and pr.id ~= active_id then
         local rank = 2
         if pr.last_test and pr.last_test.ok then
             rank = 3 + (tonumber(pr.last_test.speed_mbps) or 0)
@@ -75,7 +91,6 @@ for i = 1, max_checks do
         best_id = c.id
         best_name = c.name
     end
-    -- Stop early as soon as we find a fast working node (>= 1.5 Mbps)
     if spd >= 1.5 then
         break
     end
@@ -89,5 +104,5 @@ if best_id and best_mbps > cur_mbps then
     ))
     print(string.format("Silently switched to %s (%.2f Mbps)", tostring(best_name), best_mbps))
 else
-    print("No faster Public node available right now.")
+    print("No faster eligible Public node available right now.")
 end

@@ -390,6 +390,20 @@
       <div class="glass-card stat"><div class="lbl">Total Wi-Fi Traffic</div><div class="val" style="font-size:14px;" id="clTotalAll">0 MB</div></div>
     </div>
     <div class="glass-card section">
+      <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px;">
+        <h2 style="margin:0;">📊 Data Usage (ISPs &amp; All Wi-Fi Networks)</h2>
+        <div class="row" style="margin-top:0;">
+          <button class="gbtn" onclick="loadTraffic()">↻ Refresh</button>
+          <button class="gbtn danger" onclick="resetTraffic('all')">🗑 Reset All</button>
+        </div>
+      </div>
+      <div style="font-size:12px;color:var(--muted);margin-bottom:8px;font-weight:600;letter-spacing:.03em;text-transform:uppercase;">ISPs / Uplinks</div>
+      <div id="trafficIspList" class="plist" style="margin-bottom:14px;"></div>
+      <div style="font-size:12px;color:var(--muted);margin-bottom:8px;font-weight:600;letter-spacing:.03em;text-transform:uppercase;">Wi-Fi Networks</div>
+      <div id="trafficWifiList" class="plist"></div>
+    </div>
+
+    <div class="glass-card section">
       <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;">
         <h2 style="margin:0;">Active Wi-Fi Clients (Current Session)</h2>
         <button class="gbtn" onclick="loadClients()">↻ Refresh Clients</button>
@@ -767,7 +781,7 @@ function switchTab(tab) {
   document.getElementById("mnavTunnel").className = "mnav-btn" + (tab === "tunnel" ? " active" : "");
   document.getElementById("mnavClients").className = "mnav-btn" + (tab === "clients" ? " active" : "");
   document.getElementById("mnavSettings").className = "mnav-btn" + (tab === "settings" ? " active" : "");
-  if (tab === "clients") loadClients();
+  if (tab === "clients") { loadTraffic(); loadClients(); }
   if (tab === "settings") { loadMobinnet(); loadWifi(); loadLogs(); }
 }
 function renderMobinnet(d) {
@@ -893,6 +907,41 @@ async function blockClient(mac, block) {
   const r = await call("block_client", { mac, block });
   if (r.ok) { toast(block ? "Device blocked" : "Device unblocked"); loadClients(); }
 }
+function renderTrafficRows(items) {
+  if (!items || !items.length) return '<div style="color:var(--muted);font-size:13px;">No interfaces found.</div>';
+  return items.map(it => {
+    const st = it.up ? '<span class="badge on">UP</span>' : '<span class="badge off">DOWN</span>';
+    const since = it.reset_at ? `Since ${new Date(it.reset_at * 1000).toLocaleString()}` : '';
+    return `<div class="glass-sub pitem">
+      <div class="pinfo">
+        <div class="pname">${it.group === 'isp' ? '🌐' : '📶'} ${esc(it.label)} <span class="badge">${esc(it.dev)}</span> ${st}</div>
+        <div class="pmeta">${esc(since)}</div>
+      </div>
+      <div class="pactions" style="font-family:ui-monospace,monospace;font-size:12.5px;">
+        <span class="badge on">↓ ${fmtBytes(it.dl_bytes)}</span>
+        <span class="badge">↑ ${fmtBytes(it.ul_bytes)}</span>
+        <span class="badge" style="color:var(--text);font-weight:700;">Σ ${fmtBytes(it.total_bytes)}</span>
+        <button class="gbtn danger" onclick="resetTraffic('${esc(it.key)}')" title="Reset counter to 0">Reset</button>
+      </div>
+    </div>`;
+  }).join("");
+}
+async function loadTraffic() {
+  const r = await call("traffic_get");
+  if (!r || !r.ok) return;
+  document.getElementById("trafficIspList").innerHTML = renderTrafficRows(r.isps);
+  document.getElementById("trafficWifiList").innerHTML = renderTrafficRows(r.wifis);
+}
+async function resetTraffic(key) {
+  const msg = key === "all" ? "Reset ALL ISP and Wi-Fi traffic counters to 0?" : "Reset this counter to 0?";
+  if (!confirm(msg)) return;
+  const r = await call("traffic_reset", { key });
+  if (r && r.ok) {
+    toast(key === "all" ? "All traffic counters reset!" : "Counter reset!");
+    document.getElementById("trafficIspList").innerHTML = renderTrafficRows(r.isps);
+    document.getElementById("trafficWifiList").innerHTML = renderTrafficRows(r.wifis);
+  } else toast((r && r.error) || "Reset failed", true);
+}
 async function loadClients() {
   const c = await call("clients");
   if (!c || !c.ok) return;
@@ -936,7 +985,7 @@ refresh();
 setInterval(() => {
   if (document.hidden) return;
   if (_curTab === "tunnel") refresh();
-  else if (_curTab === "clients") loadClients();
+  else if (_curTab === "clients") { loadTraffic(); loadClients(); }
   else if (_curTab === "settings") loadLogs();
 }, 15000);
 </script>

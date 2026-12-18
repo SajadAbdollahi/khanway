@@ -1178,11 +1178,16 @@ elseif action == "service" then
 
 elseif action == "test" then
     local id = body.id
+    local is_quick = (body.quick == true)
     local found = nil
     for _, p in ipairs(store.profiles) do
         if p.id == id then found = p break end
     end
     if not found then return send_json({ ok = false, error = "Profile not found" }) end
+    local dsubs = get_disabled_subs(store)
+    if found.sub_id and dsubs[found.sub_id] then
+        return send_json({ ok = false, error = "Subscription is disabled" })
+    end
     local outbound, err
     if type(found.outbound) == "table" then
         outbound = found.outbound
@@ -1199,23 +1204,31 @@ elseif action == "test" then
         routing = { rules = {{ type = "field", inboundTag = { "in" }, outboundTag = "proxy" }} }
     }
     write_file("/tmp/xray_speedtest.json", json.stringify(test_cfg))
-    local p = io.popen("pkill -f '/tmp/xray_speedtest.json' 2>/dev/null || true; /usr/bin/xray -test -c /tmp/xray_speedtest.json >/dev/null 2>&1 || { rm -f /tmp/xray_speedtest.json; exit 0; }; /usr/bin/xray run -c /tmp/xray_speedtest.json </dev/null >/dev/null 2>&1 & XPID=$!; for i in 1 2 3 4; do kill -0 $XPID 2>/dev/null || break; netstat -tln 2>/dev/null | grep -q ':10899 ' && break; sleep 1; done; SPD=$(curl -sS --max-time 10 -x socks5h://127.0.0.1:10899 -o /dev/null -w '%{http_code} %{time_starttransfer} %{speed_download}' 'https://speed.cloudflare.com/__down?bytes=2000000' 2>/dev/null); GAPI=$(curl -sS --max-time 5 -x socks5h://127.0.0.1:10899 'https://generativelanguage.googleapis.com/v1beta/models?key=test' 2>/dev/null | tr -d '\\r\\n' | head -c 300); GEMH=$(curl -sS -L --max-time 6 -x socks5h://127.0.0.1:10899 -A 'Mozilla/5.0' -o /tmp/gem_chk.html -w '%{http_code}|%{url_effective}' 'https://gemini.google.com/app' 2>/dev/null); GEMC=$(grep -ioE '\"[a-z]{2}\",\"en\"' /tmp/gem_chk.html 2>/dev/null | head -n 1); GEMB=$(grep -iEc 'isn.t currently supported|not available in your country|not supported in your country' /tmp/gem_chk.html 2>/dev/null || echo 0); rm -f /tmp/gem_chk.html; echo \"$SPD\"; echo \"$GAPI\"; echo \"$GEMH\"; echo \"$GEMC|$GEMB\"; kill $XPID 2>/dev/null || true; rm -f /tmp/xray_speedtest.json")
+    local test_bytes = is_quick and "400000" or "2000000"
+    local g_cmd = is_quick and "" or "GAPI=$(curl -sS --max-time 5 -x socks5h://127.0.0.1:10899 'https://generativelanguage.googleapis.com/v1beta/models?key=test' 2>/dev/null | tr -d '\\r\\n' | head -c 300); GEMH=$(curl -sS -L --max-time 6 -x socks5h://127.0.0.1:10899 -A 'Mozilla/5.0' -o /tmp/gem_chk.html -w '%{http_code}|%{url_effective}' 'https://gemini.google.com/app' 2>/dev/null); GEMC=$(grep -ioE '\"[a-z]{2}\",\"en\"' /tmp/gem_chk.html 2>/dev/null | head -n 1); GEMB=$(grep -iEc 'isn.t currently supported|not available in your country|not supported in your country' /tmp/gem_chk.html 2>/dev/null || echo 0); rm -f /tmp/gem_chk.html; "
+    local p = io.popen("pkill -f '/tmp/xray_speedtest.json' 2>/dev/null || true; /usr/bin/xray -test -c /tmp/xray_speedtest.json >/dev/null 2>&1 || { rm -f /tmp/xray_speedtest.json; exit 0; }; /usr/bin/xray run -c /tmp/xray_speedtest.json </dev/null >/dev/null 2>&1 & XPID=$!; for i in 1 2 3 4; do kill -0 $XPID 2>/dev/null || break; netstat -tln 2>/dev/null | grep -q ':10899 ' && break; sleep 1; done; SPD=$(curl -sS --max-time 10 -x socks5h://127.0.0.1:10899 -o /dev/null -w '%{http_code} %{time_starttransfer} %{speed_download}' 'https://speed.cloudflare.com/__down?bytes=" .. test_bytes .. "' 2>/dev/null); " .. g_cmd .. "echo \"$SPD\"; echo \"$GAPI\"; echo \"$GEMH\"; echo \"$GEMC|$GEMB\"; kill $XPID 2>/dev/null || true; rm -f /tmp/xray_speedtest.json")
     local out = p:read("*a") or ""
     p:close()
     local lines = {}
     for ln in out:gmatch("[^\r\n]+") do table.insert(lines, ln) end
     local l1, l2, l3, l4 = lines[1] or "", lines[2] or "", lines[3] or "", lines[4] or ""
     local code, ttfb, spd = l1:match("^(%d+)%s+([%d%.]+)%s+([%d%.]+)")
-    local gapi_ok = l2:find("API_KEY_INVALID", 1, true) ~= nil and not l2:lower():find("location is not supported", 1, true)
-    local gem_code, gem_url = l3:match("^(%d+)|(.*)$")
-    gem_url = (gem_url or ""):lower()
-    local gem_cc, gem_blocked = l4:match('^"([a-zA-Z][a-zA-Z])","en"|(%d+)$')
-    local gl = (gem_cc or ""):upper()
-    local banned_gl = { IR=true, RU=true, BY=true, CN=true, HK=true, KP=true, SY=true, CU=true, AF=true, VE=true }
-    local gl_ok = (gl ~= "" and not banned_gl[gl])
-    local gem_ok = (gem_code == "200") and (tonumber(gem_blocked or "0") == 0) and not gem_url:find("sorry") and not gem_url:find("unavailable") and not gem_url:find("unsupported")
-    local google_ok = gapi_ok and gl_ok and gem_ok
-    local google_clean = google_ok and (gl ~= "")
+    local prev_g_ok = (found.google_ok == true) or (found.last_test and found.last_test.google_ok == true) or false
+    local prev_g_clean = (found.last_test and found.last_test.google_clean == true) or false
+    local prev_gl = (found.last_test and found.last_test.google_gl) or ""
+    local google_ok, google_clean, gl = prev_g_ok, prev_g_clean, prev_gl
+    if not is_quick then
+        local gapi_ok = l2:find("API_KEY_INVALID", 1, true) ~= nil and not l2:lower():find("location is not supported", 1, true)
+        local gem_code, gem_url = l3:match("^(%d+)|(.*)$")
+        gem_url = (gem_url or ""):lower()
+        local gem_cc, gem_blocked = l4:match('^"([a-zA-Z][a-zA-Z])","en"|(%d+)$')
+        gl = (gem_cc or ""):upper()
+        local banned_gl = { IR=true, RU=true, BY=true, CN=true, HK=true, KP=true, SY=true, CU=true, AF=true, VE=true }
+        local gl_ok = (gl ~= "" and not banned_gl[gl])
+        local gem_ok = (gem_code == "200") and (tonumber(gem_blocked or "0") == 0) and not gem_url:find("sorry") and not gem_url:find("unavailable") and not gem_url:find("unsupported")
+        google_ok = gapi_ok and gl_ok and gem_ok
+        google_clean = google_ok and (gl ~= "")
+    end
     local result
     if code == "200" then
         result = {
@@ -1469,6 +1482,20 @@ elseif action == "logs" then
     local lines = {}
     for l in raw:gmatch("[^\r\n]+") do table.insert(lines, l) end
     send_json({ ok = true, lines = lines })
+
+elseif action == "traffic_get" then
+    local p = io.popen("/usr/sbin/traffic-track status 2>/dev/null")
+    local raw = p and p:read("*a") or ""
+    if p then p:close() end
+    send_json(json.parse(raw) or { ok = false, error = "Unable to read traffic stats" })
+
+elseif action == "traffic_reset" then
+    local key = tostring(body.key or "all"):gsub("[^%w_]", "")
+    if key == "" then key = "all" end
+    local p = io.popen("/usr/sbin/traffic-track reset " .. key .. " 2>/dev/null")
+    local raw = p and p:read("*a") or ""
+    if p then p:close() end
+    send_json(json.parse(raw) or { ok = false, error = "Unable to reset traffic stats" })
 
 elseif action == "mobinnet_get" then
     local p = io.popen("/usr/sbin/mobinnet-auto-refresh status 2>/dev/null")
