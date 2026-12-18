@@ -1,0 +1,256 @@
+#!/usr/bin/lua
+-- Sunset-aware local presence automation for Xiaomi miio lights (100% offline)
+local json = require("luci.jsonc")
+
+local CFG_PATH   = "/etc/v2ray-free/lights_auto.json"
+local STATE_PATH = "/tmp/lights_auto_state.json"
+
+local function log_msg(msg)
+    os.execute("logger -t lights-auto " .. string.format("%q", msg))
+end
+
+local function read_file(p)
+    local f = io.open(p, "r")
+    if not f then return nil end
+    local s = f:read("*a")
+    f:close()
+    return s
+end
+
+local function write_file(p, s)
+    local tmp = p .. ".tmp"
+    local f = io.open(tmp, "w")
+    if not f then return false end
+    f:write(s)
+    f:close()
+    os.rename(tmp, p)
+    return true
+end
+
+local function load_cfg()
+    local raw = read_file(CFG_PATH)
+    local c = raw and json.parse(raw) or {}
+    if type(c) ~= "table" then c = {} end
+    if c.enabled == nil then c.enabled = true end
+    c.away_min = tonumber(c.away_min) or 30
+    c.offset_min = tonumber(c.offset_min) or 15 -- treat twilight (15m before sunset) as dark
+    c.auto_off_away = (c.auto_off_away == true)
+    c.lat = tonumber(c.lat) or 35.6892 -- Tehran
+    c.lon = tonumber(c.lon) or 51.3890
+    c.tz_offset = tonumber(c.tz_offset) or 3.5 -- Asia/Tehran +03:30
+    if type(c.devices) ~= "table" then
+        c.devices = {}
+    end
+    return c
+end
+
+local function save_cfg(c)
+    write_file(CFG_PATH, json.stringify(c, true))
+end
+
+-- NOAA simplified solar equation: returns sunrise_min, sunset_min (minutes from local midnight)
+local function calc_sun_times(doy, lat, lon, tz_hours)
+    local rad, deg = math.pi / 180, 180 / math.pi
+    local gamma = 2 * math.pi / 365 * (doy - 1)
+    local eqtime = 229.18 * (0.000075 + 0.001868 * math.cos(gamma) - 0.032077 * math.sin(gamma)
+        - 0.014615 * math.cos(2 * gamma) - 0.040849 * math.sin(2 * gamma))
+    local decl = 0.006918 - 0.399912 * math.cos(gamma) + 0.070257 * math.sin(gamma)
+        - 0.006758 * math.cos(2 * gamma) + 0.000907 * math.sin(2 * gamma)
+        - 0.002697 * math.cos(3 * gamma) + 0.00148 * math.sin(3 * gamma)
+    local zenith = 90.833 * rad
+    local cos_ha = (math.cos(zenith) / (math.cos(lat * rad) * math.cos(decl))) - math.tan(lat * rad) * math.tan(decl)
+    if cos_ha > 1 then return 720, 720 end
+    if cos_ha < -1 then return 0, 1440 end
+    local ha = math.acos(cos_ha) * deg
+    local sunrise = 720 - 4 * (lon + ha) - eqtime + tz_hours * 60
+    local sunset  = 720 - 4 * (lon - ha) - eqtime + tz_hours * 60
+    return math.floor(sunrise + 0.5), math.floor(sunset + 0.5)
+end
+
+local function fmt_hm(mins)
+    mins = math.floor(mins) % 1440
+    if mins < 0 then mins = mins + 1440 end
+    return string.format("%02d:%02d", math.floor(mins / 60), mins % 60)
+end
+
+local function get_sun_info(cfg, ts)
+    local t = os.date("*t", ts or os.time())
+    local sr, ss = calc_sun_times(t.yday, cfg.lat, cfg.lon, cfg.tz_offset)
+    local now_m = t.hour * 60 + t.min
+    local off = cfg.offset_min or 15
+    local is_dark = (now_m >= (ss - off)) or (now_m <= (sr + off))
+    return {
+        sunrise = fmt_hm(sr),
+        sunset = fmt_hm(ss),
+        dark_from = fmt_hm(ss - off),
+        dark_until = fmt_hm(sr + off),
+        now = fmt_hm(now_m),
+        is_dark = is_dark,
+        yday = t.yday,
+    }
+end
+
+local function get_online_macs()
+    local set = {}
+    local p = io.popen("for d in phy0-ap0 phy0-ap1 phy1-ap0 phy1-ap1; do iw dev $d station dump 2>/dev/null | awk '/^Station /{print tolower($2)}'; done")
+    if p then
+        for line in p:lines() do
+            local m = line:gsub("%s+", "")
+            if m ~= "" then set[m] = true end
+        end
+        p:close()
+    end
+    return set
+end
+
+local function are_all_lights_off()
+    local p = io.popen("/usr/sbin/miio-light status 2>/dev/null")
+    local raw = p and p:read("*a") or ""
+    if p then p:close() end
+    local res = json.parse(raw)
+    if not res or not res.ok or type(res.lights) ~= "table" then return nil end
+    local any_online = false
+    for _, l in ipairs(res.lights) do
+        if l.online then
+            any_online = true
+            if l.power == true then return false end
+        end
+    end
+    return any_online
+end
+
+local function turn_all_lights(on_off)
+    os.execute("/usr/sbin/miio-light cmd all " .. on_off .. " >/dev/null 2>&1")
+end
+
+local function load_state()
+    local raw = read_file(STATE_PATH)
+    local s = raw and json.parse(raw) or {}
+    if type(s) ~= "table" then s = {} end
+    if type(s.devices) ~= "table" then s.devices = {} end
+    s.last_event = s.last_event or ""
+    s.last_event_at = tonumber(s.last_event_at) or 0
+    s.everyone_away_off_done = (s.everyone_away_off_done == true)
+    return s
+end
+
+local function step_once(cfg, state)
+    local now = os.time()
+    local online = get_online_macs()
+    local sun = get_sun_info(cfg, now)
+    local away_sec = (cfg.away_min or 30) * 60
+    local anyone_home = false
+    local dev_summary = {}
+
+    for _, dev in ipairs(cfg.devices or {}) do
+        local key = dev.name or (dev.macs and dev.macs[1]) or "device"
+        local st = state.devices[key]
+        local is_here = false
+        for _, m in ipairs(dev.macs or {}) do
+            if online[tostring(m):lower()] then is_here = true break end
+        end
+
+        if not st then
+            -- Initialize without triggering on daemon boot
+            st = {
+                home = is_here,
+                last_seen = is_here and now or now,
+                left_at = is_here and 0 or now,
+            }
+            state.devices[key] = st
+        else
+            if is_here then
+                if not st.home then
+                    local gone_for = (st.left_at and st.left_at > 0) and (now - st.left_at) or 0
+                    st.home = true
+                    st.left_at = 0
+                    if cfg.enabled and gone_for >= away_sec then
+                        if sun.is_dark then
+                            local all_off = are_all_lights_off()
+                            if all_off == true then
+                                turn_all_lights("on")
+                                local msg = string.format("Welcome home %s (away %dm, dark) -> both lights ON", key, math.floor(gone_for / 60))
+                                state.last_event = msg
+                                state.last_event_at = now
+                                log_msg(msg)
+                            else
+                                log_msg(string.format("%s returned after %dm (dark), lights already ON -> skipped", key, math.floor(gone_for / 60)))
+                            end
+                        else
+                            log_msg(string.format("%s returned after %dm (daytime %s, sunset %s) -> skipped", key, math.floor(gone_for / 60), sun.now, sun.sunset))
+                        end
+                    end
+                end
+                st.last_seen = now
+            else
+                if st.home then
+                    st.home = false
+                    st.left_at = now
+                    log_msg(key .. " left Wi-Fi")
+                end
+            end
+        end
+
+        if st.home then anyone_home = true end
+        table.insert(dev_summary, {
+            name = key,
+            macs = dev.macs,
+            home = st.home,
+            away_min = (not st.home and st.left_at > 0) and math.floor((now - st.left_at) / 60) or 0,
+            last_seen = st.last_seen,
+        })
+    end
+
+    if anyone_home then
+        state.everyone_away_off_done = false
+    elseif cfg.enabled and cfg.auto_off_away and not state.everyone_away_off_done then
+        local all_long_away = (#dev_summary > 0)
+        for _, d in ipairs(dev_summary) do
+            if d.away_min < (cfg.away_min or 30) then all_long_away = false break end
+        end
+        if all_long_away then
+            local all_off = are_all_lights_off()
+            if all_off == false then
+                turn_all_lights("off")
+                local msg = string.format("Everyone away >= %dm -> both lights OFF", cfg.away_min or 30)
+                state.last_event = msg
+                state.last_event_at = now
+                log_msg(msg)
+            end
+            state.everyone_away_off_done = true
+        end
+    end
+
+    state.sun = sun
+    state.summary = dev_summary
+    state.updated_at = now
+    write_file(STATE_PATH, json.stringify(state, true))
+    return sun, dev_summary
+end
+
+local cmd = arg[1] or "status"
+local cfg = load_cfg()
+if not read_file(CFG_PATH) then save_cfg(cfg) end
+
+if cmd == "status" then
+    local state = load_state()
+    local sun = get_sun_info(cfg, os.time())
+    state.sun = sun
+    if not state.summary or #state.summary == 0 then
+        step_once(cfg, state)
+    end
+    print(json.stringify({ ok = true, config = cfg, state = state }))
+elseif cmd == "suntest" then
+    local sr_w, ss_w = calc_sun_times(353, cfg.lat, cfg.lon, cfg.tz_offset) -- Dec 19
+    local sr_s, ss_s = calc_sun_times(172, cfg.lat, cfg.lon, cfg.tz_offset) -- Jun 21
+    print(string.format("Winter (Dec 19): sunrise=%s sunset=%s", fmt_hm(sr_w), fmt_hm(ss_w)))
+    print(string.format("Summer (Jun 21): sunrise=%s sunset=%s", fmt_hm(sr_s), fmt_hm(ss_s)))
+elseif cmd == "daemon" then
+    log_msg("Started sunset-aware presence automation (poll 15s)")
+    local state = load_state()
+    while true do
+        cfg = load_cfg()
+        pcall(step_once, cfg, state)
+        os.execute("sleep 15")
+    end
+end

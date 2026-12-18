@@ -1476,12 +1476,49 @@ elseif action == "import" then
     send_json(get_status(store))
 
 elseif action == "logs" then
-    local p = io.popen("logread 2>/dev/null | grep -iE 'xray|free-vpn-watch|free-auto-switch|uplink-auto|sajad-watchdog|free-sub-update|mobinnet-refresh' | tail -n 45")
+    local p = io.popen("logread 2>/dev/null | grep -iE 'xray|free-vpn-watch|free-auto-switch|uplink-auto|sajad-watchdog|free-sub-update|mobinnet-refresh|lights-auto' | tail -n 45")
     local raw = p:read("*a") or ""
     p:close()
     local lines = {}
     for l in raw:gmatch("[^\r\n]+") do table.insert(lines, l) end
     send_json({ ok = true, lines = lines })
+
+elseif action == "lights_auto_get" then
+    local p = io.popen("/usr/sbin/lights-auto status 2>/dev/null")
+    local raw = p and p:read("*a") or ""
+    if p then p:close() end
+    send_json(json.parse(raw) or { ok = false, error = "Unable to read automation status" })
+
+elseif action == "lights_auto_set" then
+    local cfg_path = "/etc/v2ray-free/lights_auto.json"
+    local cur = {}
+    local rf = io.open(cfg_path, "r")
+    if rf then cur = json.parse(rf:read("*a") or "") or {}; rf:close() end
+    cur.enabled = (body.enabled == true)
+    cur.away_min = math.max(5, math.min(240, tonumber(body.away_min) or cur.away_min or 30))
+    cur.offset_min = math.max(0, math.min(60, tonumber(body.offset_min) or cur.offset_min or 15))
+    cur.auto_off_away = (body.auto_off_away == true)
+    if type(body.devices) == "table" then
+        local clean = {}
+        for _, d in ipairs(body.devices) do
+            if type(d) == "table" and d.name and d.name ~= "" then
+                local macs = {}
+                for _, m in ipairs(type(d.macs) == "table" and d.macs or {}) do
+                    local ms = tostring(m):lower():gsub("%s+", "")
+                    if ms:match("^%x%x:%x%x:%x%x:%x%x:%x%x:%x%x$") then table.insert(macs, ms) end
+                end
+                if #macs > 0 then table.insert(clean, { name = tostring(d.name), macs = macs }) end
+            end
+        end
+        cur.devices = clean
+    end
+    local wf = io.open(cfg_path .. ".tmp", "w")
+    if wf then
+        wf:write(json.stringify(cur, true))
+        wf:close()
+        os.rename(cfg_path .. ".tmp", cfg_path)
+    end
+    send_json({ ok = true, config = cur })
 
 elseif action == "lights_get" then
     local p = io.popen("/usr/sbin/miio-light status 2>/dev/null")
