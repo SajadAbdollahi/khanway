@@ -33,6 +33,7 @@ local function load_cfg()
     if type(c) ~= "table" then c = {} end
     if c.enabled == nil then c.enabled = true end
     c.away_min = tonumber(c.away_min) or 30
+    c.away_off_min = tonumber(c.away_off_min) or 10
     c.offset_min = tonumber(c.offset_min) or 15 -- treat twilight (15m before sunset) as dark
     c.auto_off_away = (c.auto_off_away == true)
     c.lat = tonumber(c.lat) or 35.6892 -- Tehran
@@ -219,15 +220,16 @@ local function step_once(cfg, state)
     if anyone_home then
         state.everyone_away_off_done = false
     elseif cfg.enabled and cfg.auto_off_away and not state.everyone_away_off_done then
+        local off_min = cfg.away_off_min or 10
         local all_long_away = (#dev_summary > 0)
         for _, d in ipairs(dev_summary) do
-            if d.away_min < (cfg.away_min or 30) then all_long_away = false break end
+            if d.away_min < off_min then all_long_away = false break end
         end
         if all_long_away then
             local all_off = are_all_lights_off()
             if all_off == false then
                 turn_all_lights("off")
-                local msg = string.format("Everyone away >= %dm -> both lights OFF", cfg.away_min or 30)
+                local msg = string.format("Everyone away >= %dm -> both lights OFF", off_min)
                 state.last_event = msg
                 state.last_event_at = now
                 log_msg(msg)

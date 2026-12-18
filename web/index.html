@@ -446,7 +446,10 @@
           Before sunset (m) <input type="number" id="laOffset" min="0" max="60" value="15" style="width:64px;padding:6px 8px;">
         </label>
         <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--muted);cursor:pointer;">
-          <input type="checkbox" id="laAutoOff"> Auto-OFF when everyone away
+          <input type="checkbox" id="laAutoOff"> Auto-OFF when all away
+        </label>
+        <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--muted);">
+          OFF after (m) <input type="number" id="laAwayOffMin" min="1" max="240" value="10" style="width:64px;padding:6px 8px;">
         </label>
         <button class="gbtn primary" onclick="saveLightsAuto()">Save Automation</button>
       </div>
@@ -1027,6 +1030,7 @@ async function loadLightsAuto() {
   const s = r.state || {};
   document.getElementById("laEnabled").checked = c.enabled !== false;
   document.getElementById("laAwayMin").value = c.away_min ?? 30;
+  document.getElementById("laAwayOffMin").value = c.away_off_min ?? 10;
   document.getElementById("laOffset").value = c.offset_min ?? 15;
   document.getElementById("laAutoOff").checked = !!c.auto_off_away;
   if (s.sun) {
@@ -1053,6 +1057,7 @@ async function saveLightsAuto() {
   const payload = {
     enabled: document.getElementById("laEnabled").checked,
     away_min: parseInt(document.getElementById("laAwayMin").value, 10) || 30,
+    away_off_min: parseInt(document.getElementById("laAwayOffMin").value, 10) || 10,
     offset_min: parseInt(document.getElementById("laOffset").value, 10) || 15,
     auto_off_away: document.getElementById("laAutoOff").checked,
   };

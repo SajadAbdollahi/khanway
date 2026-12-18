@@ -1496,6 +1496,7 @@ elseif action == "lights_auto_set" then
     if rf then cur = json.parse(rf:read("*a") or "") or {}; rf:close() end
     cur.enabled = (body.enabled == true)
     cur.away_min = math.max(5, math.min(240, tonumber(body.away_min) or cur.away_min or 30))
+    cur.away_off_min = math.max(1, math.min(240, tonumber(body.away_off_min) or cur.away_off_min or 10))
     cur.offset_min = math.max(0, math.min(60, tonumber(body.offset_min) or cur.offset_min or 15))
     cur.auto_off_away = (body.auto_off_away == true)
     if type(body.devices) == "table" then
