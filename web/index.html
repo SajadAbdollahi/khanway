@@ -302,6 +302,7 @@
   <div class="tabs">
     <button id="navTunnel" class="tab-btn active" onclick="switchTab('tunnel')">⚡ Tunnel & Configs</button>
     <button id="navClients" class="tab-btn" onclick="switchTab('clients')">👥 Connected Clients & Usage</button>
+    <button id="navLights" class="tab-btn" onclick="switchTab('lights')">💡 Smart Lights</button>
     <button id="navSettings" class="tab-btn" onclick="switchTab('settings')">⚙️ Settings & Logs</button>
   </div>
 
@@ -412,6 +413,20 @@
     </div>
   </div>
 
+  <div id="tabLights" style="display:none">
+    <div class="glass-card section">
+      <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-bottom:14px;">
+        <h2 style="margin:0;">💡 Smart Lights (Local Miio — Works on Any Wi-Fi)</h2>
+        <div class="row" style="margin-top:0;">
+          <button class="gbtn good" onclick="lightCmd('all','on')">☀️ All ON</button>
+          <button class="gbtn danger" onclick="lightCmd('all','off')">🌙 All OFF</button>
+          <button class="gbtn" onclick="loadLights()">↻ Refresh</button>
+        </div>
+      </div>
+      <div id="lightsList" class="plist"><div style="color:var(--muted);font-size:13px;">Loading lights...</div></div>
+    </div>
+  </div>
+
   <div id="tabSettings" style="display:none">
     <div class="glass-card section">
       <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px;">
@@ -499,6 +514,7 @@
 <nav class="mnav" aria-label="Mobile Navigation">
   <button id="mnavTunnel" class="mnav-btn active" onclick="switchTab('tunnel')"><span class="ico">⚡</span><span>Tunnel</span></button>
   <button id="mnavClients" class="mnav-btn" onclick="switchTab('clients')"><span class="ico">👥</span><span>Clients</span></button>
+  <button id="mnavLights" class="mnav-btn" onclick="switchTab('lights')"><span class="ico">💡</span><span>Lights</span></button>
   <button id="mnavSettings" class="mnav-btn" onclick="switchTab('settings')"><span class="ico">⚙️</span><span>Settings</span></button>
 </nav>
 
@@ -774,14 +790,18 @@ function switchTab(tab) {
   _curTab = tab;
   document.getElementById("tabTunnel").style.display = tab === "tunnel" ? "block" : "none";
   document.getElementById("tabClients").style.display = tab === "clients" ? "block" : "none";
+  document.getElementById("tabLights").style.display = tab === "lights" ? "block" : "none";
   document.getElementById("tabSettings").style.display = tab === "settings" ? "block" : "none";
   document.getElementById("navTunnel").className = "tab-btn" + (tab === "tunnel" ? " active" : "");
   document.getElementById("navClients").className = "tab-btn" + (tab === "clients" ? " active" : "");
+  document.getElementById("navLights").className = "tab-btn" + (tab === "lights" ? " active" : "");
   document.getElementById("navSettings").className = "tab-btn" + (tab === "settings" ? " active" : "");
   document.getElementById("mnavTunnel").className = "mnav-btn" + (tab === "tunnel" ? " active" : "");
   document.getElementById("mnavClients").className = "mnav-btn" + (tab === "clients" ? " active" : "");
+  document.getElementById("mnavLights").className = "mnav-btn" + (tab === "lights" ? " active" : "");
   document.getElementById("mnavSettings").className = "mnav-btn" + (tab === "settings" ? " active" : "");
   if (tab === "clients") { loadTraffic(); loadClients(); }
+  if (tab === "lights") loadLights();
   if (tab === "settings") { loadMobinnet(); loadWifi(); loadLogs(); }
 }
 function renderMobinnet(d) {
@@ -925,6 +945,52 @@ function renderTrafficRows(items) {
       </div>
     </div>`;
   }).join("");
+}
+function intToHex(n) { return "#" + (Number(n || 16777215) & 0xffffff).toString(16).padStart(6, "0"); }
+function hexToInt(h) { return parseInt(String(h || "#ffffff").replace("#", ""), 16) || 16777215; }
+async function loadLights() {
+  const el = document.getElementById("lightsList");
+  const r = await call("lights_get");
+  if (!r || !r.ok || !r.lights) { el.innerHTML = '<div style="color:var(--muted);font-size:13px;">Could not load lights.</div>'; return; }
+  el.innerHTML = r.lights.map(l => {
+    const st = !l.online ? '<span class="badge off">Offline</span>' : (l.power ? '<span class="badge on">ON</span>' : '<span class="badge off">OFF</span>');
+    const hex = intToHex(l.rgb);
+    return `<div class="glass-sub pitem" style="flex-direction:column;align-items:stretch;gap:12px;">
+      <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;">
+        <div>
+          <div class="pname">💡 ${esc(l.name)} <span class="badge">${esc(l.ip)}</span> ${st}</div>
+          <div class="pmeta">${esc(l.mac)}${l.online ? ` • Brightness: ${l.bright}% • Temp: ${l.ct}K` : ''}</div>
+        </div>
+        <div class="pactions">
+          <button class="gbtn good" onclick="lightCmd('${esc(l.id)}','on')">ON</button>
+          <button class="gbtn danger" onclick="lightCmd('${esc(l.id)}','off')">OFF</button>
+          <button class="gbtn" onclick="lightCmd('${esc(l.id)}','toggle')">Toggle</button>
+        </div>
+      </div>
+      ${l.online ? `<div class="row" style="margin-top:0;gap:14px;align-items:center;flex-wrap:wrap;">
+        <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--muted);flex:1;min-width:170px;">
+          ☀️ Bright <input type="range" min="1" max="100" value="${l.bright}" style="flex:1;" onchange="lightCmd('${esc(l.id)}','bright',this.value)">
+          <span style="min-width:34px;color:var(--text);">${l.bright}%</span>
+        </label>
+        <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--muted);flex:1;min-width:170px;">
+          🌡 Temp <input type="range" min="1700" max="6500" step="100" value="${l.ct}" style="flex:1;" onchange="lightCmd('${esc(l.id)}','ct',this.value)">
+          <span style="min-width:44px;color:var(--text);">${l.ct}K</span>
+        </label>
+        <label style="display:flex;align-items:center;gap:6px;font-size:12.5px;color:var(--muted);">
+          🎨 Color <input type="color" value="${hex}" style="width:36px;height:30px;border:none;background:transparent;cursor:pointer;" onchange="lightCmd('${esc(l.id)}','rgb',hexToInt(this.value))">
+        </label>
+      </div>` : ''}
+    </div>`;
+  }).join("");
+}
+async function lightCmd(id, cmd, val) {
+  const payload = { id, cmd };
+  if (val !== undefined) payload.val = Number(val);
+  const r = await call("lights_cmd", payload);
+  if (r && r.ok) {
+    toast(id === "all" ? `All lights: ${cmd.toUpperCase()}` : `Light updated (${cmd})`);
+    setTimeout(loadLights, 350);
+  } else toast((r && r.error) || "Command failed", true);
 }
 async function loadTraffic() {
   const r = await call("traffic_get");

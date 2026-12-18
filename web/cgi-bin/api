@@ -1483,6 +1483,22 @@ elseif action == "logs" then
     for l in raw:gmatch("[^\r\n]+") do table.insert(lines, l) end
     send_json({ ok = true, lines = lines })
 
+elseif action == "lights_get" then
+    local p = io.popen("/usr/sbin/miio-light status 2>/dev/null")
+    local raw = p and p:read("*a") or ""
+    if p then p:close() end
+    send_json(json.parse(raw) or { ok = false, error = "Unable to reach lights" })
+
+elseif action == "lights_cmd" then
+    local id = tostring(body.id or "all"):gsub("[^%w_]", "")
+    local act = tostring(body.cmd or ""):gsub("[^%w_]", "")
+    local val = body.val ~= nil and tostring(body.val):gsub("[^%d]", "") or ""
+    if id == "" or act == "" then return send_json({ ok = false, error = "Missing id or cmd" }) end
+    local p = io.popen("/usr/sbin/miio-light cmd " .. id .. " " .. act .. (val ~= "" and (" " .. val) or "") .. " 2>/dev/null")
+    local raw = p and p:read("*a") or ""
+    if p then p:close() end
+    send_json(json.parse(raw) or { ok = false, error = "Light command failed" })
+
 elseif action == "traffic_get" then
     local p = io.popen("/usr/sbin/traffic-track status 2>/dev/null")
     local raw = p and p:read("*a") or ""
