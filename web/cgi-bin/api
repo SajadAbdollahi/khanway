@@ -801,6 +801,8 @@ elseif action == "sub_add" then
         local dec = b64decode(sub)
         if dec and (dec:find("://") or dec:match("^%s*[%[{]")) then sub = dec end
     end
+    -- Reload fresh store after slow curl so concurrent deletes/edits are never overwritten
+    store = load_store()
     local sub_id = "sub_" .. unique_id(0)
     if sname == "" then sname = url:match("^https?://([^/]+)") or "Subscription" end
     table.insert(store.subscriptions, { id = sub_id, name = sname, url = url, updated = os.date("%Y-%m-%d %H:%M") })
@@ -856,6 +858,13 @@ elseif action == "sub_update" then
         local dec = b64decode(sub)
         if dec and (dec:find("://") or dec:match("^%s*[%[{]")) then sub = dec end
     end
+    -- Reload fresh store after slow curl; abort if subscription was deleted while fetching
+    store = load_store()
+    sub_obj = nil
+    for _, s in ipairs(store.subscriptions) do
+        if s.id == sub_id then sub_obj = s break end
+    end
+    if not sub_obj then return send_json(get_status(store)) end
     local kept = {}
     for _, pr in ipairs(store.profiles) do
         if pr.sub_id ~= sub_id then table.insert(kept, pr) end
@@ -969,6 +978,8 @@ elseif action == "add" then
         for line in inp:gmatch("[^\r\n]+") do table.insert(lines, line) end
     end
 
+    -- Reload fresh store after slow curl before adding
+    store = load_store()
     local added = 0
     local errors = {}
     for idx, line in ipairs(lines) do
@@ -1240,7 +1251,6 @@ elseif action == "test" then
             google_gl = gl,
             tested_at = os.date("%H:%M")
         }
-        found.google_ok = google_ok
     else
         result = {
             ok = false,
@@ -1250,10 +1260,17 @@ elseif action == "test" then
             google_gl = gl,
             tested_at = os.date("%H:%M")
         }
-        found.google_ok = false
     end
-    found.last_test = result
-    save_store(store)
+    -- Reload fresh store after slow speedtest so concurrent deletes/sub_deletes are never rolled back
+    store = load_store()
+    for _, p in ipairs(store.profiles) do
+        if p.id == id then
+            p.google_ok = (code == "200") and google_ok or false
+            p.last_test = result
+            save_store(store)
+            break
+        end
+    end
     send_json(result)
 
 elseif action == "clients" then
