@@ -287,6 +287,18 @@
   </div>
 </div>
 
+<div id="modalOverlay" style="display:none;position:fixed;inset:0;z-index:250;background:rgba(8,9,10,.72);backdrop-filter:blur(22px);-webkit-backdrop-filter:blur(22px);align-items:center;justify-content:center;padding:16px;">
+  <div class="glass-card" style="max-width:380px;width:100%;padding:22px;">
+    <h2 id="modalTitle" style="margin:0 0 8px;font-size:16px;">Confirm</h2>
+    <div id="modalMsg" style="font-size:13.5px;color:var(--muted);margin-bottom:14px;line-height:1.5;"></div>
+    <input id="modalInput" type="text" style="display:none;width:100%;background:rgba(8,10,16,.65);color:var(--text);border:1px solid rgba(255,255,255,.18);border-radius:14px;padding:10px 14px;font-size:14px;outline:none;margin-bottom:14px;">
+    <div class="row" style="margin-top:0;justify-content:flex-end;">
+      <button id="modalCancel" class="gbtn">Cancel</button>
+      <button id="modalOk" class="gbtn danger">Confirm</button>
+    </div>
+  </div>
+</div>
+
 <div class="wrap">
   <header class="glass-card">
     <h1>⚡ Khan Way <span class="badge">Proxy: SOCKS5 :10808 • HTTP :10809</span> <span id="healthBadge" class="badge on">🛡 Health: OK</span></h1>
@@ -587,8 +599,45 @@ async function doLogin() {
     toast(d.error || "Wrong password", true);
   }
 }
+function glassConfirm(msg, title = "Confirm") {
+  return new Promise(resolve => {
+    const ov = document.getElementById("modalOverlay");
+    const inp = document.getElementById("modalInput");
+    const okBtn = document.getElementById("modalOk");
+    const cancelBtn = document.getElementById("modalCancel");
+    document.getElementById("modalTitle").textContent = title;
+    document.getElementById("modalMsg").textContent = msg;
+    inp.style.display = "none";
+    okBtn.textContent = "Confirm";
+    okBtn.className = "gbtn danger";
+    ov.style.display = "flex";
+    const done = val => { ov.style.display = "none"; okBtn.onclick = null; cancelBtn.onclick = null; resolve(val); };
+    okBtn.onclick = () => done(true);
+    cancelBtn.onclick = () => done(false);
+  });
+}
+function glassPrompt(msg, defVal = "", title = "Input") {
+  return new Promise(resolve => {
+    const ov = document.getElementById("modalOverlay");
+    const inp = document.getElementById("modalInput");
+    const okBtn = document.getElementById("modalOk");
+    const cancelBtn = document.getElementById("modalCancel");
+    document.getElementById("modalTitle").textContent = title;
+    document.getElementById("modalMsg").textContent = msg;
+    inp.style.display = "block";
+    inp.value = defVal || "";
+    okBtn.textContent = "Save";
+    okBtn.className = "gbtn primary";
+    ov.style.display = "flex";
+    setTimeout(() => inp.focus(), 40);
+    const done = val => { ov.style.display = "none"; okBtn.onclick = null; cancelBtn.onclick = null; inp.onkeydown = null; resolve(val); };
+    okBtn.onclick = () => done(inp.value);
+    cancelBtn.onclick = () => done(null);
+    inp.onkeydown = e => { if (e.key === "Enter") done(inp.value); if (e.key === "Escape") done(null); };
+  });
+}
 async function changePass() {
-  const pw = prompt("Enter new panel password (leave empty to disable lock):");
+  const pw = await glassPrompt("Enter new panel password (leave empty to disable lock):", "", "🔒 Panel Password");
   if (pw === null) return;
   const res = await call("set_password", { password: pw });
   if (res.ok) toast(res.auth_enabled ? "Panel password updated" : "Panel lock disabled");
@@ -736,7 +785,7 @@ async function updateSub(id, btn) {
   finally { btn.disabled = false; }
 }
 async function toggleSub(id) { toast("Updating subscription..."); render(await call("sub_toggle", { id })); toast("Subscription updated"); }
-async function delSub(id) { if (confirm("Delete this subscription and its nodes?")) { render(await call("sub_delete", { id })); toast("Subscription deleted"); } }
+async function delSub(id) { if (await glassConfirm("Delete this subscription and all its nodes?", "Delete Subscription")) { render(await call("sub_delete", { id })); toast("Subscription deleted"); } }
 async function addConfig() {
   const input = document.getElementById("uriInput").value.trim();
   const name = document.getElementById("nameInput").value.trim();
@@ -756,7 +805,7 @@ async function pinClient(mac, profile_id) {
   if (r.ok) { toast(profile_id ? "Client pinned to fixed connection" : "Client set to Public"); loadClients(); }
   else toast(r.error || "Failed", true);
 }
-async function del(id) { if (confirm("Delete this config?")) { render(await call("delete", { id })); toast("Deleted"); } }
+async function del(id) { if (await glassConfirm("Delete this config?", "Delete Config")) { render(await call("delete", { id })); toast("Deleted"); } }
 async function svc(cmd) { toast("Applying " + cmd + "..."); render(await call("service", { cmd })); toast(cmd + " done"); }
 async function testProf(id, btn) {
   btn.disabled = true;
@@ -889,7 +938,7 @@ async function testMobinnet(btn) {
 }
 async function refreshMobinnet(btn) {
   const mode = document.getElementById("mbMode").value;
-  if (!confirm(mode === "reboot" ? "Soft-reboot MobinNet modem now (~60s downtime)?" : "Refresh MobinNet mobile data session now (~8s)?")) return;
+  if (!(await glassConfirm(mode === "reboot" ? "Soft-reboot MobinNet modem now (~60s downtime)?" : "Refresh MobinNet mobile data session now (~8s)?", "Refresh MobinNet"))) return;
   btn.disabled = true;
   toast(mode === "reboot" ? "Rebooting MobinNet modem..." : "Refreshing MobinNet session (~15s)...");
   try {
@@ -949,7 +998,7 @@ async function loadLogs() {
   box.scrollTop = box.scrollHeight;
 }
 async function renameClient(mac, curName) {
-  const name = prompt("Custom device name (leave empty to reset):", curName || "");
+  const name = await glassPrompt("Custom device name (leave empty to reset):", curName || "", "Rename Device");
   if (name === null) return;
   const r = await call("rename_client", { mac, name });
   if (r.ok) { toast("Name saved"); loadClients(); }
@@ -1073,7 +1122,7 @@ async function loadTraffic() {
 }
 async function resetTraffic(key) {
   const msg = key === "all" ? "Reset ALL ISP and Wi-Fi traffic counters to 0?" : "Reset this counter to 0?";
-  if (!confirm(msg)) return;
+  if (!(await glassConfirm(msg, "Reset Traffic"))) return;
   const r = await call("traffic_reset", { key });
   if (r && r.ok) {
     toast(key === "all" ? "All traffic counters reset!" : "Counter reset!");
