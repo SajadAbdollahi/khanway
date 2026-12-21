@@ -103,10 +103,19 @@ local function current_rx_mbps()
 end
 
 local function measure_speed()
-    -- Lightweight 1.5MB direct test (bypasses VPN since router itself uses main routing table)
+    -- Lightweight 1.5MB direct test with fallback endpoint so a Cloudflare DPI blip NEVER causes a false 0 Mbps disconnect
     local out = cmd_out("curl -sS -m 10 --connect-timeout 4 -o /dev/null -w '%{http_code} %{time_starttransfer} %{speed_download}' 'https://speed.cloudflare.com/__down?bytes=1500000' 2>/dev/null")
     local code, ttfb, bps = out:match("^(%d+)%s+([%d%.]+)%s+([%d%.]+)")
     code = tonumber(code) or 0
+    if code ~= 200 then
+        -- Fallback to Hetzner 1.5MB range test before declaring MobinNet down
+        local out2 = cmd_out("curl -sS -m 10 --connect-timeout 4 --range 0-1500000 -o /dev/null -w '%{http_code} %{time_starttransfer} %{speed_download}' 'https://ash-speed.hetzner.com/100MB.bin' 2>/dev/null")
+        local c2, t2, b2 = out2:match("^(%d+)%s+([%d%.]+)%s+([%d%.]+)")
+        c2 = tonumber(c2) or 0
+        if c2 == 200 or c2 == 206 then
+            code, ttfb, bps = 200, t2, b2
+        end
+    end
     ttfb = tonumber(ttfb) or 0
     bps = tonumber(bps) or 0
     local mbps = math.floor((bps * 8 / 1000000) * 100 + 0.5) / 100
