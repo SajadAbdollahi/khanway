@@ -342,14 +342,27 @@ local function get_wan5g_info()
     return true, ip, ssid
 end
 
+local function get_dual_wan_mode(store)
+    if store.dual_wan_mode == "boost" or store.dual_wan_mode == "failover" or store.dual_wan_mode == "off" then
+        return store.dual_wan_mode
+    end
+    if store.dual_wan == false then return "off" end
+    return "failover"
+end
+
 local function build_full_config(store, active_profile)
     local outbounds = {}
     local w5_up, w5_ip, _ = get_wan5g_info()
-    local use_dual_wan = (store.dual_wan ~= false) and w5_up
+    local dw_mode = get_dual_wan_mode(store)
+    local failover_active = (dw_mode == "failover") and w5_up and (read_file("/tmp/wan_failover_active") ~= nil)
+    local use_dual_wan = (dw_mode == "boost") and w5_up
 
     local main_ob, err = profile_to_outbound(active_profile, "pub_1")
     if not main_ob then return nil, err end
-    if use_dual_wan then
+    if failover_active then
+        main_ob.sendThrough = w5_ip
+        main_ob.streamSettings.sockopt.interface = "phy1-sta0"
+    elseif use_dual_wan or (dw_mode == "failover") then
         main_ob.streamSettings.sockopt.interface = "br-lan"
     end
     table.insert(outbounds, main_ob)
@@ -377,6 +390,10 @@ local function build_full_config(store, active_profile)
         for i = 1, math.min(#extras, 2) do
             local eob = profile_to_outbound(extras[i], "pub_" .. tostring(pub_count + 1))
             if eob then
+                if failover_active then
+                    eob.sendThrough = w5_ip
+                    eob.streamSettings.sockopt.interface = "phy1-sta0"
+                end
                 table.insert(outbounds, eob)
                 pub_count = pub_count + 1
             end
@@ -388,7 +405,12 @@ local function build_full_config(store, active_profile)
     for i, gp in ipairs(g_list) do
         local gob = profile_to_outbound(gp, "g_" .. tostring(i))
         if gob then
-            if use_dual_wan and i == 1 then gob.streamSettings.sockopt.interface = "br-lan" end
+            if failover_active then
+                gob.sendThrough = w5_ip
+                gob.streamSettings.sockopt.interface = "phy1-sta0"
+            elseif (use_dual_wan or dw_mode == "failover") and i == 1 then
+                gob.streamSettings.sockopt.interface = "br-lan"
+            end
             table.insert(outbounds, gob)
             g_count = g_count + 1
             if use_dual_wan and #g_list == 1 then
@@ -677,7 +699,9 @@ local function get_status(store)
         auto_switch = store.auto_switch,
         adblock = store.adblock,
         multi_balance = store.multi_balance,
-        dual_wan = (store.dual_wan ~= false),
+        dual_wan = (get_dual_wan_mode(store) ~= "off"),
+        dual_wan_mode = get_dual_wan_mode(store),
+        failover_active = (read_file("/tmp/wan_failover_active") ~= nil),
         wan5g_up = w5_up,
         wan5g_ip = w5_ip,
         wan5g_ssid = w5_ssid,
@@ -1150,8 +1174,27 @@ elseif action == "service" then
                 end
             end
         end
+    elseif cmd == "dual_wan_mode" then
+        local m = body.mode
+        if m ~= "failover" and m ~= "boost" and m ~= "off" then m = "failover" end
+        store.dual_wan_mode = m
+        store.dual_wan = (m ~= "off")
+        if m ~= "failover" then os.remove("/tmp/wan_failover_active") end
+        save_store(store)
+        if store.active_id then
+            for _, p in ipairs(store.profiles) do
+                if p.id == store.active_id and p.enabled then
+                    apply_profile(p, store)
+                    break
+                end
+            end
+        end
     elseif cmd == "dual_wan_toggle" then
-        store.dual_wan = (store.dual_wan == false)
+        local cur = get_dual_wan_mode(store)
+        local nxt = (cur == "failover") and "boost" or ((cur == "boost") and "off" or "failover")
+        store.dual_wan_mode = nxt
+        store.dual_wan = (nxt ~= "off")
+        if nxt ~= "failover" then os.remove("/tmp/wan_failover_active") end
         save_store(store)
         if store.active_id then
             for _, p in ipairs(store.profiles) do

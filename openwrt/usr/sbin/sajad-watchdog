@@ -1,9 +1,12 @@
 #!/bin/sh
-# Ultra-lightweight health check & watchdog for Khan Way & OpenWrt services (including SLTE5GH 5GHz STA guard)
+# Ultra-lightweight health check & watchdog for Khan Way & OpenWrt services
+# Includes: SLTE5GH 5GHz STA AP-protection guard + strict Failover monitor (0 bytes on SLTE5GH while MobinNet is up)
 
-INTERVAL=30
+INTERVAL=15
 STALE_TEST=0
 SCAN_TICKS=0
+FAIL_STREAK=0
+REC_STREAK=0
 
 log() {
     logger -t sajad-watchdog "$1"
@@ -15,6 +18,15 @@ rebuild_xray() {
     [ -n "$act" ] && curl -sS -m 10 -X POST -H "Content-Type: application/json" -d "{\"id\":\"$act\"}" "http://127.0.0.1:8888/cgi-bin/api?action=activate" >/dev/null 2>&1 || true
 }
 
+get_dw_mode() {
+    lua -e 'local j=require("luci.jsonc"); local f=io.open("/etc/v2ray-free/profiles.json"); if not f then print("failover"); return end; local s=j.parse(f:read("*a") or "") or {}; f:close(); if s.dual_wan_mode then print(s.dual_wan_mode) elseif s.dual_wan == false then print("off") else print("failover") end' 2>/dev/null
+}
+
+check_iface_net() {
+    local dev="$1"
+    ping -I "$dev" -c 1 -W 2 8.8.8.8 >/dev/null 2>&1 || ping -I "$dev" -c 1 -W 2 4.2.2.4 >/dev/null 2>&1
+}
+
 log "Started health check watchdog (interval ${INTERVAL}s)"
 
 while true; do
@@ -23,7 +35,7 @@ while true; do
     # 1. Clean up stuck speedtest or statsquery processes
     if pgrep -f "/tmp/xray_speedtest.json" >/dev/null 2>&1; then
         STALE_TEST=$((STALE_TEST + 1))
-        if [ "$STALE_TEST" -ge 2 ]; then
+        if [ "$STALE_TEST" -ge 3 ]; then
             log "Killing stuck xray speedtest process"
             pkill -9 -f "/tmp/xray_speedtest.json" 2>/dev/null
             rm -f /tmp/xray_speedtest.json
@@ -68,6 +80,7 @@ while true; do
                 sleep 10
                 if ! iw dev phy1-sta0 link 2>/dev/null | grep -q "Connected to"; then
                     log "$STA_SSID offline -> pausing wwan_5g so OpenWrt 5GH & free 5 stay up"
+                    rm -f /tmp/wan_failover_active
                     uci set wireless.wwan_5g.disabled="1"
                     uci commit wireless
                     wifi reload radio1 >/dev/null 2>&1
@@ -77,10 +90,10 @@ while true; do
             fi
         else
             SCAN_TICKS=$((SCAN_TICKS + 1))
-            if [ "$SCAN_TICKS" -ge 4 ]; then
+            if [ "$SCAN_TICKS" -ge 8 ]; then
                 SCAN_TICKS=0
                 if iw dev phy1-ap0 scan ssid "$STA_SSID" 2>/dev/null | grep -q "SSID: $STA_SSID"; then
-                    log "$STA_SSID detected online -> re-enabling wwan_5g & Dual-WAN Boost"
+                    log "$STA_SSID detected online -> re-enabling wwan_5g"
                     uci set wireless.wwan_5g.disabled="0"
                     uci commit wireless
                     wifi reload radio1 >/dev/null 2>&1
@@ -90,5 +103,44 @@ while true; do
                 fi
             fi
         fi
+    fi
+
+    # 5. Strict Failover Monitor: in 'failover' mode, use 0 bytes on SLTE5GH while MobinNet is healthy;
+    #    switch to SLTE5GH ONLY if MobinNet drops for 2 consecutive checks, and switch back once MobinNet recovers.
+    DW_MODE="$(get_dw_mode)"
+    if [ "$DW_MODE" = "failover" ] && ip -4 addr show dev phy1-sta0 2>/dev/null | grep -q "inet "; then
+        if check_iface_net br-lan; then
+            FAIL_STREAK=0
+            if [ -f /tmp/wan_failover_active ]; then
+                REC_STREAK=$((REC_STREAK + 1))
+                if [ "$REC_STREAK" -ge 2 ]; then
+                    rm -f /tmp/wan_failover_active
+                    REC_STREAK=0
+                    log "MobinNet recovered -> returning from SLTE5GH to MobinNet (0 usage on backup)"
+                    rebuild_xray
+                fi
+            else
+                REC_STREAK=0
+            fi
+        else
+            REC_STREAK=0
+            if [ ! -f /tmp/wan_failover_active ]; then
+                FAIL_STREAK=$((FAIL_STREAK + 1))
+                if [ "$FAIL_STREAK" -ge 2 ]; then
+                    if check_iface_net phy1-sta0; then
+                        touch /tmp/wan_failover_active
+                        FAIL_STREAK=0
+                        log "MobinNet offline -> failing over to SLTE5GH"
+                        rebuild_xray
+                    else
+                        FAIL_STREAK=0
+                    fi
+                fi
+            fi
+        fi
+    else
+        FAIL_STREAK=0
+        REC_STREAK=0
+        [ -f /tmp/wan_failover_active ] && rm -f /tmp/wan_failover_active
     fi
 done

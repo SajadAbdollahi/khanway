@@ -349,8 +349,15 @@
         <div class="val"><span id="multiBalState">...</span><button class="gbtn" onclick="svc('multi_balance_toggle')">Toggle</button></div>
       </div>
       <div class="glass-card stat">
-        <div class="lbl">Dual-WAN Boost (LAN + 5GHz)</div>
-        <div class="val"><span id="dualWanState">...</span><button class="gbtn" onclick="svc('dual_wan_toggle')">Toggle</button></div>
+        <div class="lbl">Second ISP (SLTE5GH 5GHz)</div>
+        <div class="val" style="flex-wrap:wrap;gap:6px;">
+          <span id="dualWanState">...</span>
+          <select id="dualWanModeSel" onchange="setDualWanMode(this.value)" style="background:rgba(8,10,16,.65);color:var(--text);border:1px solid rgba(255,255,255,.18);border-radius:10px;padding:4px 8px;font-size:12px;">
+            <option value="failover">🛡 Failover Only (Default)</option>
+            <option value="boost">⚡ Boost (Both Lines)</option>
+            <option value="off">OFF</option>
+          </select>
+        </div>
       </div>
       <div class="glass-card stat">
         <div class="lbl">G Google &amp; AI Sanctions Route</div>
@@ -676,10 +683,15 @@ function render(s) {
   document.getElementById("adblockState").innerHTML = s.adblock ? '<span class="badge on">ON</span>' : '<span class="badge off">OFF</span>';
   document.getElementById("multiBalState").innerHTML = s.multi_balance ? '<span class="badge on">ON</span>' : '<span class="badge off">OFF</span>';
   const dwEl = document.getElementById("dualWanState");
+  const dwSel = document.getElementById("dualWanModeSel");
+  const dwm = s.dual_wan_mode || (s.dual_wan === false ? "off" : "failover");
+  if (dwSel) dwSel.value = dwm;
   if (dwEl) {
-    if (!s.dual_wan) dwEl.innerHTML = '<span class="badge off">OFF</span>';
-    else if (s.wan5g_up) dwEl.innerHTML = `<span class="badge on" title="${esc(s.wan5g_ssid || '5GHz')} (${esc(s.wan5g_ip || '')})">ON • ${esc(s.wan5g_ssid || '5GHz')}</span>`;
-    else dwEl.innerHTML = '<span class="badge" style="color:var(--amber);border-color:rgba(251,191,36,.45);">Waiting 5GHz</span>';
+    if (dwm === "off") dwEl.innerHTML = '<span class="badge off">OFF</span>';
+    else if (!s.wan5g_up) dwEl.innerHTML = '<span class="badge" style="color:var(--amber);border-color:rgba(251,191,36,.45);">Waiting 5GHz</span>';
+    else if (dwm === "boost") dwEl.innerHTML = `<span class="badge on" title="Combining MobinNet + ${esc(s.wan5g_ssid || '5GHz')} (${esc(s.wan5g_ip || '')})">⚡ Boost • ${esc(s.wan5g_ssid || '5GHz')}</span>`;
+    else if (s.failover_active) dwEl.innerHTML = `<span class="badge" style="color:var(--amber);border-color:rgba(251,191,36,.55);background:rgba(251,191,36,.16);">⚠️ Active • ${esc(s.wan5g_ssid || '5GHz')}</span>`;
+    else dwEl.innerHTML = `<span class="badge on" title="Standby (0 usage while MobinNet is OK)">🛡 Standby • ${esc(s.wan5g_ssid || '5GHz')}</span>`;
   }
   const gEl = document.getElementById("googleRouteState");
   if (gEl) {
@@ -807,6 +819,7 @@ async function pinClient(mac, profile_id) {
 }
 async function del(id) { if (await glassConfirm("Delete this config?", "Delete Config")) { render(await call("delete", { id })); toast("Deleted"); } }
 async function svc(cmd) { toast("Applying " + cmd + "..."); render(await call("service", { cmd })); toast(cmd + " done"); }
+async function setDualWanMode(mode) { toast("Setting 2nd ISP mode: " + mode + "..."); render(await call("service", { cmd: "dual_wan_mode", mode })); toast("2nd ISP mode: " + mode); }
 async function testProf(id, btn) {
   btn.disabled = true;
   window._tests[id] = { testing: true };
