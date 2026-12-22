@@ -7,15 +7,19 @@ STALE_TEST=0
 SCAN_TICKS=0
 FAIL_STREAK=0
 REC_STREAK=0
+FAILOVER_MARKER=/tmp/wan_failover_active
+FAILOVER_REBUILD_PENDING=0
 
 log() {
     logger -t sajad-watchdog "$1"
 }
 
 rebuild_xray() {
-    local act
-    act="$(lua -e 'local j=require("luci.jsonc"); local f=io.open("/etc/v2ray-free/profiles.json"); if not f then return end; local s=j.parse(f:read("*a") or ""); f:close(); if s and s.active_id then print(s.active_id) end' 2>/dev/null)"
-    [ -n "$act" ] && curl -sS -m 10 -X POST -H "Content-Type: application/json" -d "{\"id\":\"$act\"}" "http://127.0.0.1:8888/cgi-bin/api?action=activate" >/dev/null 2>&1 || true
+    local act result
+    act="$(lua -e 'local j=require("luci.jsonc"); local f=io.open("/etc/v2ray-free/profiles.json"); if not f then return end; local s=j.parse(f:read("*a") or ""); f:close(); if s and s.active_id then print(s.active_id) end' 2>/dev/null)" || return 1
+    [ -n "$act" ] || return 0
+    result="$(curl -fsS -m 10 -X POST -H "Content-Type: application/json" -d "{\"id\":\"$act\"}" "http://127.0.0.1:8888/cgi-bin/api?action=activate" 2>/dev/null)" || return 1
+    printf '%s' "$result" | lua -e 'local j=require("luci.jsonc"); local s=j.parse(io.read("*a") or ""); os.exit((type(s)=="table" and s.ok==true and s.xray_running==true) and 0 or 1)' 2>/dev/null
 }
 
 get_dw_mode() {
@@ -25,6 +29,67 @@ get_dw_mode() {
 check_iface_net() {
     local dev="$1"
     ping -I "$dev" -c 1 -W 2 8.8.8.8 >/dev/null 2>&1 || ping -I "$dev" -c 1 -W 2 4.2.2.4 >/dev/null 2>&1
+}
+
+# Reconcile desired failover routing with Xray, even when the backup loses its address.
+# The marker is consumed by build_full_config; changing it requires a rebuild.
+monitor_failover() {
+    local DW_MODE
+    DW_MODE="$(get_dw_mode)"
+    if [ "$DW_MODE" != "failover" ]; then
+        FAIL_STREAK=0
+        REC_STREAK=0
+        FAILOVER_REBUILD_PENDING=0
+        [ -f "$FAILOVER_MARKER" ] && rm -f "$FAILOVER_MARKER"
+        return 0
+    fi
+
+    if ! ip -4 addr show dev phy1-sta0 2>/dev/null | grep -q "inet "; then
+        FAIL_STREAK=0
+        REC_STREAK=0
+        if [ -f "$FAILOVER_MARKER" ]; then
+            rm -f "$FAILOVER_MARKER"
+            FAILOVER_REBUILD_PENDING=1
+            log "SLTE5GH lost IPv4 -> requesting return to MobinNet"
+        fi
+    elif check_iface_net br-lan; then
+        FAIL_STREAK=0
+        if [ -f "$FAILOVER_MARKER" ]; then
+            REC_STREAK=$((REC_STREAK + 1))
+            if [ "$REC_STREAK" -ge 2 ]; then
+                rm -f "$FAILOVER_MARKER"
+                REC_STREAK=0
+                FAILOVER_REBUILD_PENDING=1
+                log "MobinNet recovered -> requesting return from SLTE5GH"
+            fi
+        else
+            REC_STREAK=0
+        fi
+    else
+        REC_STREAK=0
+        if [ ! -f "$FAILOVER_MARKER" ]; then
+            FAIL_STREAK=$((FAIL_STREAK + 1))
+            if [ "$FAIL_STREAK" -ge 2 ]; then
+                if check_iface_net phy1-sta0; then
+                    touch "$FAILOVER_MARKER"
+                    FAILOVER_REBUILD_PENDING=1
+                    log "MobinNet offline -> requesting failover to SLTE5GH"
+                fi
+                FAIL_STREAK=0
+            fi
+        fi
+    fi
+
+    # Retry an unsuccessful activation on subsequent ticks, even if the marker
+    # was removed or the backup still has no IPv4. Apply the latest desired route.
+    if [ "$FAILOVER_REBUILD_PENDING" -eq 1 ]; then
+        if rebuild_xray; then
+            FAILOVER_REBUILD_PENDING=0
+            log "Failover configuration reapplied"
+        else
+            log "Failover configuration apply failed; will retry"
+        fi
+    fi
 }
 
 log "Started health check watchdog (interval ${INTERVAL}s)"
@@ -80,12 +145,17 @@ while true; do
                 sleep 10
                 if ! iw dev phy1-sta0 link 2>/dev/null | grep -q "Connected to"; then
                     log "$STA_SSID offline -> pausing wwan_5g so OpenWrt 5GH & free 5 stay up"
-                    rm -f /tmp/wan_failover_active
+                    if [ -f "$FAILOVER_MARKER" ]; then
+                        rm -f "$FAILOVER_MARKER"
+                        FAILOVER_REBUILD_PENDING=1
+                    fi
                     uci set wireless.wwan_5g.disabled="1"
                     uci commit wireless
                     wifi reload radio1 >/dev/null 2>&1
                     sleep 3
-                    rebuild_xray
+                    if rebuild_xray; then
+                        FAILOVER_REBUILD_PENDING=0
+                    fi
                 fi
             fi
         else
@@ -105,42 +175,6 @@ while true; do
         fi
     fi
 
-    # 5. Strict Failover Monitor: in 'failover' mode, use 0 bytes on SLTE5GH while MobinNet is healthy;
-    #    switch to SLTE5GH ONLY if MobinNet drops for 2 consecutive checks, and switch back once MobinNet recovers.
-    DW_MODE="$(get_dw_mode)"
-    if [ "$DW_MODE" = "failover" ] && ip -4 addr show dev phy1-sta0 2>/dev/null | grep -q "inet "; then
-        if check_iface_net br-lan; then
-            FAIL_STREAK=0
-            if [ -f /tmp/wan_failover_active ]; then
-                REC_STREAK=$((REC_STREAK + 1))
-                if [ "$REC_STREAK" -ge 2 ]; then
-                    rm -f /tmp/wan_failover_active
-                    REC_STREAK=0
-                    log "MobinNet recovered -> returning from SLTE5GH to MobinNet (0 usage on backup)"
-                    rebuild_xray
-                fi
-            else
-                REC_STREAK=0
-            fi
-        else
-            REC_STREAK=0
-            if [ ! -f /tmp/wan_failover_active ]; then
-                FAIL_STREAK=$((FAIL_STREAK + 1))
-                if [ "$FAIL_STREAK" -ge 2 ]; then
-                    if check_iface_net phy1-sta0; then
-                        touch /tmp/wan_failover_active
-                        FAIL_STREAK=0
-                        log "MobinNet offline -> failing over to SLTE5GH"
-                        rebuild_xray
-                    else
-                        FAIL_STREAK=0
-                    fi
-                fi
-            fi
-        fi
-    else
-        FAIL_STREAK=0
-        REC_STREAK=0
-        [ -f /tmp/wan_failover_active ] && rm -f /tmp/wan_failover_active
-    fi
+    # 5. Strict failover monitor
+    monitor_failover
 done
