@@ -160,9 +160,9 @@ while true; do
             fi
         else
             SCAN_TICKS=$((SCAN_TICKS + 1))
-            if [ "$SCAN_TICKS" -ge 8 ]; then
+            if [ "$SCAN_TICKS" -ge 20 ]; then
                 SCAN_TICKS=0
-                if iw dev phy1-ap0 scan ssid "$STA_SSID" 2>/dev/null | grep -q "SSID: $STA_SSID"; then
+                if iw dev phy1-ap0 scan freq 5180 ssid "$STA_SSID" 2>/dev/null | grep -q "SSID: $STA_SSID"; then
                     log "$STA_SSID detected online -> re-enabling wwan_5g"
                     uci set wireless.wwan_5g.disabled="0"
                     uci commit wireless

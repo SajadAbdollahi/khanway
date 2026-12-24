@@ -9,7 +9,7 @@ start_service() {
     ip route replace local 0.0.0.0/0 dev lo table 100
 
     procd_open_instance
-    procd_set_param env XRAY_LOCATION_ASSET=/usr/share/xray
+    procd_set_param env XRAY_LOCATION_ASSET=/usr/share/xray GOMEMLIMIT=110MiB GOGC=40
     procd_set_param command /usr/bin/xray run -c /etc/v2ray-free/config.json
     procd_set_param limits nofile="65536 65536"
     procd_set_param respawn
