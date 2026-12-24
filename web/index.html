@@ -345,6 +345,10 @@
         <div class="val"><span id="adblockState">...</span><button class="gbtn" onclick="svc('adblock_toggle')">Toggle</button></div>
       </div>
       <div class="glass-card stat">
+        <div class="lbl">Direct Fallback (All VPNs Down)</div>
+        <div class="val"><span id="directFbState">...</span><button class="gbtn" onclick="svc('direct_fallback_toggle')">Toggle</button></div>
+      </div>
+      <div class="glass-card stat">
         <div class="lbl">Multi-Node Balance (Top 3)</div>
         <div class="val"><span id="multiBalState">...</span><button class="gbtn" onclick="svc('multi_balance_toggle')">Toggle</button></div>
       </div>
@@ -668,7 +672,9 @@ function renderTestBadge(id) {
 function render(s) {
   if (!s || !s.ok) { toast(s && s.error ? s.error : "Error", true); return; }
   document.getElementById("xrayState").innerHTML = s.xray_running
-    ? '<span class="badge on">Running</span>'
+    ? (s.direct_fallback_active
+      ? '<span class="badge" style="color:var(--amber);border-color:rgba(251,191,36,.55);background:rgba(251,191,36,.16);">Running (Direct Fallback)</span>'
+      : '<span class="badge on">Running</span>')
     : (s.manually_paused ? '<span class="badge off">Paused (Manual)</span>' : '<span class="badge off">Stopped</span>');
   const hb = document.getElementById("healthBadge");
   if (hb) {
@@ -681,6 +687,12 @@ function render(s) {
   document.getElementById("iranState").innerHTML = s.iran_bypass ? '<span class="badge on">ON</span>' : '<span class="badge off">OFF</span>';
   document.getElementById("autoSwitchState").innerHTML = s.auto_switch ? '<span class="badge on">ON</span>' : '<span class="badge off">OFF</span>';
   document.getElementById("adblockState").innerHTML = s.adblock ? '<span class="badge on">ON</span>' : '<span class="badge off">OFF</span>';
+  const dfEl = document.getElementById("directFbState");
+  if (dfEl) {
+    if (!s.direct_fallback) dfEl.innerHTML = '<span class="badge off">OFF</span>';
+    else if (s.direct_fallback_active) dfEl.innerHTML = '<span class="badge" style="color:var(--amber);border-color:rgba(251,191,36,.55);background:rgba(251,191,36,.16);">⚠️ Direct Active</span>';
+    else dfEl.innerHTML = '<span class="badge on">ON (Standby)</span>';
+  }
   document.getElementById("multiBalState").innerHTML = s.multi_balance ? '<span class="badge on">ON</span>' : '<span class="badge off">OFF</span>';
   const dwEl = document.getElementById("dualWanState");
   const dwSel = document.getElementById("dualWanModeSel");
@@ -862,7 +874,11 @@ async function testAll(autoPick) {
         toast(`Best: ${best.name} (${Number(best.speed).toFixed(2)} Mbps) -> Activating...`);
         render(await call("activate", { id: best.id }));
         toast(`Switched to ${best.name} (${Number(best.speed).toFixed(2)} Mbps)`);
-      } else toast("No working profile found", true);
+      } else {
+        const fbRes = await call("service", { cmd: "direct_fallback_enter" });
+        render(fbRes);
+        toast("No working VPN found -> switched to Direct Fallback", true);
+      }
     } else toast(best ? `Fastest: ${best.name} (${Number(best.speed).toFixed(2)} Mbps)` : "Test All finished");
   } finally { b1.disabled = false; b2.disabled = false; }
 }

@@ -356,6 +356,67 @@ local function build_full_config(store, active_profile)
     local dw_mode = get_dual_wan_mode(store)
     local failover_active = (dw_mode == "failover") and w5_up and (read_file("/tmp/wan_failover_active") ~= nil)
     local use_dual_wan = (dw_mode == "boost") and w5_up
+    local direct_fb_active = (store.direct_fallback ~= false) and (read_file("/tmp/free_direct_fallback") ~= nil)
+
+    if direct_fb_active then
+        local dir_ob = { tag = "direct", protocol = "freedom", streamSettings = { sockopt = { mark = 255, domainStrategy = "UseIPv4", tcpNoDelay = true } } }
+        if failover_active then
+            dir_ob.sendThrough = w5_ip
+            dir_ob.streamSettings.sockopt.interface = "phy1-sta0"
+        end
+        table.insert(outbounds, dir_ob)
+        table.insert(outbounds, { tag = "dns_local", protocol = "freedom", settings = { redirect = "127.0.0.1:53" }, streamSettings = { sockopt = { mark = 255 } } })
+        table.insert(outbounds, { tag = "block", protocol = "blackhole" })
+        local rules = {
+            { type = "field", inboundTag = { "api" }, outboundTag = "api" },
+            { type = "field", port = "53", network = "udp,tcp", outboundTag = "dns_local" },
+        }
+        if store.adblock then
+            table.insert(rules, { type = "field", domain = { "geosite:category-ads-all" }, outboundTag = "block" })
+        end
+        table.insert(rules, { type = "field", network = "tcp,udp", outboundTag = "direct" })
+        return {
+            log = { loglevel = "warning" },
+            stats = {},
+            api = { tag = "api", services = { "StatsService" } },
+            policy = { system = { statsOutboundUplink = true, statsOutboundDownlink = true } },
+            inbounds = {
+                {
+                    tag = "tproxy-in",
+                    port = 12345,
+                    listen = "0.0.0.0",
+                    protocol = "dokodemo-door",
+                    settings = { network = "tcp,udp", followRedirect = true },
+                    streamSettings = { sockopt = { tproxy = "tproxy" } },
+                    sniffing = { enabled = true, destOverride = { "http", "tls", "quic" }, routeOnly = true }
+                },
+                {
+                    tag = "socks-lan",
+                    port = 10808,
+                    listen = "0.0.0.0",
+                    protocol = "socks",
+                    settings = { auth = "noauth", udp = true },
+                    sniffing = { enabled = true, destOverride = { "http", "tls", "quic" }, routeOnly = true }
+                },
+                {
+                    tag = "http-lan",
+                    port = 10809,
+                    listen = "0.0.0.0",
+                    protocol = "http",
+                    sniffing = { enabled = true, destOverride = { "http", "tls", "quic" }, routeOnly = true }
+                },
+                {
+                    tag = "api",
+                    port = 10085,
+                    listen = "127.0.0.1",
+                    protocol = "dokodemo-door",
+                    settings = { address = "127.0.0.1" }
+                }
+            },
+            outbounds = outbounds,
+            routing = { domainStrategy = "IPIfNonMatch", rules = rules }
+        }
+    end
 
     local main_ob, err = profile_to_outbound(active_profile, "pub_1")
     if not main_ob then return nil, err end
@@ -698,6 +759,8 @@ local function get_status(store)
         iran_bypass = store.iran_bypass,
         auto_switch = store.auto_switch,
         adblock = store.adblock,
+        direct_fallback = (store.direct_fallback ~= false),
+        direct_fallback_active = (store.direct_fallback ~= false) and (read_file("/tmp/free_direct_fallback") ~= nil),
         multi_balance = store.multi_balance,
         dual_wan = (get_dual_wan_mode(store) ~= "off"),
         dual_wan_mode = get_dual_wan_mode(store),
@@ -1042,6 +1105,7 @@ elseif action == "activate" then
         if p.id == id then found = p break end
     end
     if not found then return send_json({ ok = false, error = "Profile not found" }) end
+    os.remove("/tmp/free_direct_fallback")
     found.enabled = true
     store.active_id = id
     save_store(store)
@@ -1155,6 +1219,33 @@ elseif action == "service" then
     elseif cmd == "multi_balance_toggle" then
         store.multi_balance = not store.multi_balance
         save_store(store)
+        if store.active_id then
+            for _, p in ipairs(store.profiles) do
+                if p.id == store.active_id and p.enabled then
+                    apply_profile(p, store)
+                    break
+                end
+            end
+        end
+    elseif cmd == "direct_fallback_toggle" then
+        store.direct_fallback = (store.direct_fallback == false)
+        if not store.direct_fallback then os.remove("/tmp/free_direct_fallback") end
+        save_store(store)
+        if store.active_id then
+            for _, p in ipairs(store.profiles) do
+                if p.id == store.active_id and p.enabled then
+                    apply_profile(p, store)
+                    break
+                end
+            end
+        end
+    elseif cmd == "direct_fallback_enter" then
+        if store.direct_fallback ~= false then
+            write_file("/tmp/free_direct_fallback", tostring(os.time()))
+            apply_profile(nil, store)
+        end
+    elseif cmd == "direct_fallback_exit" then
+        os.remove("/tmp/free_direct_fallback")
         if store.active_id then
             for _, p in ipairs(store.profiles) do
                 if p.id == store.active_id and p.enabled then
