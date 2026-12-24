@@ -337,7 +337,7 @@
         <div class="val"><span id="iranState">...</span><button class="gbtn" onclick="svc('iran_bypass')">Toggle</button></div>
       </div>
       <div class="glass-card stat">
-        <div class="lbl">Silent Auto-Switch (&lt;0.6 Mbps)</div>
+        <div class="lbl">Silent Auto-Switch (&lt;1.5 Mbps / &gt;2.2s)</div>
         <div class="val"><span id="autoSwitchState">...</span><button class="gbtn" onclick="svc('auto_switch_toggle')">Toggle</button></div>
       </div>
       <div class="glass-card stat">
@@ -744,7 +744,9 @@ function render(s) {
     if (!p.enabled) return -3;
     if (!t) return -1;
     if (!t.ok) return -2;
-    return Number(t.speed_mbps || 0);
+    const spd = Number(t.speed_mbps || 0);
+    const lat = Math.max(Number(t.ttfb_ms || 2000) / 1000, 0.35);
+    return spd / Math.sqrt(lat);
   };
   list.sort((a, b) => score(b) - score(a));
   const renderCard = p => {
@@ -867,7 +869,10 @@ async function testAll(autoPick) {
       window._tests[p.id] = res;
       if (out) out.innerHTML = renderTestBadge(p.id);
       if (pill) pill.innerHTML = renderSpeedPill(p.id);
-      if (res.ok && (!best || res.speed_mbps > best.speed)) best = { id: p.id, name: p.name, speed: res.speed_mbps };
+      if (res.ok) {
+        const sc = Number(res.speed_mbps || 0) / Math.sqrt(Math.max(Number(res.ttfb_ms || 2000) / 1000, 0.35));
+        if (!best || sc > best.score) best = { id: p.id, name: p.name, speed: res.speed_mbps, ttfb: res.ttfb_ms, score: sc };
+      }
     }
     if (autoPick) {
       if (best) {
