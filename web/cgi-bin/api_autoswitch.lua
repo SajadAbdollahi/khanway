@@ -62,7 +62,7 @@ end
 local function test_profile(id)
     local body = json.stringify({ id = id, quick = true })
     local cmd = string.format(
-        "curl -fsS --max-time 10 -H 'Content-Type: application/json' -d '%s' 'http://127.0.0.1:8888/cgi-bin/api?action=test' 2>/dev/null",
+        "curl -fsS --max-time 12 -H 'Content-Type: application/json' -d '%s' 'http://127.0.0.1:8888/cgi-bin/api?action=test' 2>/dev/null",
         body:gsub("'", "'\\''")
     )
     local p = io.popen(cmd)
