@@ -3,8 +3,10 @@ local json = require("luci.jsonc")
 
 local PROFILES_FILE = "/etc/v2ray-free/profiles.json"
 local DIRECT_FB_FILE = "/tmp/free_direct_fallback"
-local min_mbps = tonumber(arg[1] or "1.50") or 1.50
-local max_ttfb = 2200 -- ms: above this feels sluggish even if throughput > min_mbps
+local LAST_SWITCH_FILE = "/tmp/free_last_switch_ts"
+local min_mbps = tonumber(arg[1] or "1.00") or 1.00
+local max_ttfb = 2500 -- ms
+local SWITCH_COOLDOWN_SEC = 300 -- 5 min cooldown after switching to prevent Xray restart flaps
 
 local f = io.open(PROFILES_FILE, "r")
 if not f then os.exit(0) end
@@ -15,7 +17,6 @@ if not store or not store.auto_switch or type(store.profiles) ~= "table" or #sto
     os.exit(0)
 end
 
--- Build set of disabled subscription IDs so disabled subs are NEVER tested or switched to
 local disabled_subs = {}
 for _, sb in ipairs(store.subscriptions or {}) do
     if sb.enabled == false then disabled_subs[sb.id] = true end
@@ -27,13 +28,31 @@ local function is_eligible(pr)
     return true
 end
 
+local function read_num(p)
+    local fh = io.open(p, "r")
+    if not fh then return nil end
+    local v = tonumber((fh:read("*a") or ""):match("(%d+)"))
+    fh:close()
+    return v
+end
+
 local function file_exists(p)
     local fh = io.open(p, "r")
     if fh then fh:close(); return true end
     return false
 end
 
--- Composite quality score combining download speed (Mbps) and responsiveness (TTFB ms)
+-- Check live throughput on br-free: if users are already streaming/downloading fast (>= 1.2 Mbps),
+-- do NOT run a competing speedtest or restart Xray mid-stream!
+local function live_free_mbps()
+    local b1 = read_num("/sys/class/net/br-free/statistics/tx_bytes")
+    if not b1 then return 0 end
+    os.execute("sleep 2")
+    local b2 = read_num("/sys/class/net/br-free/statistics/tx_bytes") or b1
+    if b2 <= b1 then return 0 end
+    return ((b2 - b1) * 8) / (2 * 1000000)
+end
+
 local function quality_score(mbps, ttfb)
     if mbps <= 0 then return 0 end
     local lat_sec = math.max((ttfb or 2000) / 1000, 0.35)
@@ -64,19 +83,30 @@ for _, pr in ipairs(store.profiles) do
     if pr.id == active_id then active_prof = pr break end
 end
 
-local cur_mbps, cur_ttfb = 0, 9999
 local cur_eligible = (active_prof ~= nil) and is_eligible(active_prof)
+
+-- If already healthy and actively delivering >= 1.2 Mbps to Wi-Fi clients, skip check completely!
+if not in_direct_fb and cur_eligible and live_free_mbps() >= 1.2 then
+    os.exit(0)
+end
+
+local cur_mbps, cur_ttfb = 0, 9999
 if not in_direct_fb and cur_eligible then
     cur_mbps, cur_ttfb = test_profile(active_id)
     local degraded = (cur_mbps < min_mbps) or (cur_ttfb > max_ttfb)
     if degraded then
-        os.execute("sleep 3")
+        os.execute("sleep 4")
         local c2_mbps, c2_ttfb = test_profile(active_id)
         if quality_score(c2_mbps, c2_ttfb) > quality_score(cur_mbps, cur_ttfb) then
             cur_mbps, cur_ttfb = c2_mbps, c2_ttfb
         end
     end
     if cur_mbps >= min_mbps and cur_ttfb <= max_ttfb then
+        os.exit(0)
+    end
+    -- Respect 5-minute cooldown if current node is still alive (>= 0.25 Mbps)
+    local last_sw = read_num(LAST_SWITCH_FILE) or 0
+    if cur_mbps >= 0.25 and (os.time() - last_sw) < SWITCH_COOLDOWN_SEC then
         os.exit(0)
     end
 end
@@ -91,7 +121,6 @@ else
         tostring(active_prof and active_prof.name or active_id), cur_mbps, cur_ttfb))
 end
 
--- Rank candidates: known-good (by speed+ping score) first, then untested, then previously-dead last
 local cands = {}
 for _, pr in ipairs(store.profiles) do
     if is_eligible(pr) and (in_direct_fb or not cur_eligible or pr.id ~= active_id) then
@@ -110,7 +139,7 @@ table.sort(cands, function(a, b) return a.rank > b.rank end)
 
 local best_id, best_name, best_mbps, best_ttfb, best_score = nil, nil, cur_mbps, cur_ttfb, cur_score
 local max_checks = math.min(#cands, 10)
-local USABLE_MIN_MBPS = 0.25 -- below this (e.g. 0.03 Mbps) behaves like a frozen connection
+local USABLE_MIN_MBPS = 0.25
 for i = 1, max_checks do
     local c = cands[i]
     local spd, ttfb = test_profile(c.id)
@@ -122,27 +151,29 @@ for i = 1, max_checks do
         best_id = c.id
         best_name = c.name
     end
-    -- Stop early only when we find a genuinely fast AND responsive node
     if spd >= 4.0 and ttfb <= 1500 then
         break
     end
 end
 
-if best_id and best_mbps >= USABLE_MIN_MBPS and best_score > cur_score then
+local need_gain = (cur_mbps < USABLE_MIN_MBPS) and 1.0 or 1.4
+if best_id and best_mbps >= USABLE_MIN_MBPS and best_score >= (cur_score * need_gain) then
     local body = json.stringify({ id = best_id })
     os.execute(string.format(
         "curl -fsS --max-time 15 -H 'Content-Type: application/json' -d '%s' 'http://127.0.0.1:8888/cgi-bin/api?action=activate' >/dev/null 2>&1",
         body:gsub("'", "'\\''")
     ))
+    local wf = io.open(LAST_SWITCH_FILE, "w"); if wf then wf:write(tostring(os.time())); wf:close() end
     print(string.format("Silently switched to %s (%.2f Mbps, %dms)%s",
         tostring(best_name), best_mbps, best_ttfb, in_direct_fb and " (exited Direct Fallback)" or ""))
 elseif cur_mbps < USABLE_MIN_MBPS and best_mbps < USABLE_MIN_MBPS and allow_direct_fb then
     if not in_direct_fb then
         os.execute("curl -fsS --max-time 15 -H 'Content-Type: application/json' -d '{\"cmd\":\"direct_fallback_enter\"}' 'http://127.0.0.1:8888/cgi-bin/api?action=service' >/dev/null 2>&1")
+        local wf = io.open(LAST_SWITCH_FILE, "w"); if wf then wf:write(tostring(os.time())); wf:close() end
         print(string.format("No usable VPN node (>= %.2f Mbps) -> switched to Direct Fallback (all traffic direct + local DNS)", USABLE_MIN_MBPS))
     else
         print("All VPN nodes still unreachable/frozen -> staying in Direct Fallback mode")
     end
 else
-    print("No better eligible Public node available right now.")
+    print("Keeping current node (no significantly better Public node available).")
 end

@@ -379,7 +379,10 @@ local function build_full_config(store, active_profile)
             log = { loglevel = "warning" },
             stats = {},
             api = { tag = "api", services = { "StatsService" } },
-            policy = { system = { statsOutboundUplink = true, statsOutboundDownlink = true } },
+            policy = {
+            levels = { ["0"] = { handshake = 4, connIdle = 120, uplinkOnly = 2, downlinkOnly = 5 } },
+            system = { statsOutboundUplink = true, statsOutboundDownlink = true }
+        },
             inbounds = {
                 {
                     tag = "tproxy-in",
@@ -443,7 +446,7 @@ local function build_full_config(store, active_profile)
     if store.multi_balance then
         local extras = {}
         for _, pr in ipairs(store.profiles) do
-            if is_prof_active_eligible(pr, dsubs) and not pr.special and pr.id ~= active_profile.id and pr.last_test and pr.last_test.ok and (tonumber(pr.last_test.speed_mbps) or 0) > 0 then
+            if is_prof_active_eligible(pr, dsubs) and not pr.special and pr.id ~= active_profile.id and pr.last_test and pr.last_test.ok and (tonumber(pr.last_test.speed_mbps) or 0) >= 1.0 and (tonumber(pr.last_test.ttfb_ms) or 9999) <= 2200 then
                 table.insert(extras, pr)
             end
         end
@@ -600,7 +603,10 @@ local function build_full_config(store, active_profile)
         log = { loglevel = "warning" },
         stats = {},
         api = { tag = "api", services = { "StatsService" } },
-        policy = { system = { statsOutboundUplink = true, statsOutboundDownlink = true } },
+        policy = {
+            levels = { ["0"] = { handshake = 4, connIdle = 120, uplinkOnly = 2, downlinkOnly = 5 } },
+            system = { statsOutboundUplink = true, statsOutboundDownlink = true }
+        },
         inbounds = {
             {
                 tag = "tproxy-in",

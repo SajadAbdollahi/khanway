@@ -1,8 +1,8 @@
 #!/bin/sh
-# Smart silent auto-switcher for "free" Wi-Fi (checks every 60s only when active)
+# Smart silent auto-switcher for "free" Wi-Fi (checks every 90s only when active, skips if line is already busy)
 
-CHECK_INTERVAL=60
-MIN_MBPS="1.50"
+CHECK_INTERVAL=90
+MIN_MBPS="1.00"
 LOCK="/tmp/autoswitch.lock"
 
 log() {
