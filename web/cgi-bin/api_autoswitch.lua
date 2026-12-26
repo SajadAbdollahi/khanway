@@ -110,11 +110,12 @@ table.sort(cands, function(a, b) return a.rank > b.rank end)
 
 local best_id, best_name, best_mbps, best_ttfb, best_score = nil, nil, cur_mbps, cur_ttfb, cur_score
 local max_checks = math.min(#cands, 10)
+local USABLE_MIN_MBPS = 0.25 -- below this (e.g. 0.03 Mbps) behaves like a frozen connection
 for i = 1, max_checks do
     local c = cands[i]
     local spd, ttfb = test_profile(c.id)
     local sc = quality_score(spd, ttfb)
-    if spd > 0 and sc > best_score then
+    if spd >= USABLE_MIN_MBPS and sc > best_score then
         best_score = sc
         best_mbps = spd
         best_ttfb = ttfb
@@ -127,7 +128,7 @@ for i = 1, max_checks do
     end
 end
 
-if best_id and best_score > cur_score then
+if best_id and best_mbps >= USABLE_MIN_MBPS and best_score > cur_score then
     local body = json.stringify({ id = best_id })
     os.execute(string.format(
         "curl -fsS --max-time 15 -H 'Content-Type: application/json' -d '%s' 'http://127.0.0.1:8888/cgi-bin/api?action=activate' >/dev/null 2>&1",
@@ -135,12 +136,12 @@ if best_id and best_score > cur_score then
     ))
     print(string.format("Silently switched to %s (%.2f Mbps, %dms)%s",
         tostring(best_name), best_mbps, best_ttfb, in_direct_fb and " (exited Direct Fallback)" or ""))
-elseif cur_mbps <= 0 and best_mbps <= 0 and allow_direct_fb then
+elseif cur_mbps < USABLE_MIN_MBPS and best_mbps < USABLE_MIN_MBPS and allow_direct_fb then
     if not in_direct_fb then
         os.execute("curl -fsS --max-time 15 -H 'Content-Type: application/json' -d '{\"cmd\":\"direct_fallback_enter\"}' 'http://127.0.0.1:8888/cgi-bin/api?action=service' >/dev/null 2>&1")
-        print("All tested VPN nodes have no ping -> switched to Direct Fallback (all traffic direct + local DNS)")
+        print(string.format("No usable VPN node (>= %.2f Mbps) -> switched to Direct Fallback (all traffic direct + local DNS)", USABLE_MIN_MBPS))
     else
-        print("All VPN nodes still unreachable -> staying in Direct Fallback mode")
+        print("All VPN nodes still unreachable/frozen -> staying in Direct Fallback mode")
     end
 else
     print("No better eligible Public node available right now.")
