@@ -291,6 +291,66 @@ local function get_disabled_subs(store)
     return m
 end
 
+local function get_frag_subs(store)
+    local m = {}
+    for _, sb in ipairs(store.subscriptions or {}) do
+        if sb.fragment == true then m[sb.id] = true end
+    end
+    return m
+end
+
+local function is_frag_eligible(ob)
+    local sec = ob and ob.streamSettings and ob.streamSettings.security
+    return (sec == "tls" or sec == "reality")
+end
+
+local function wants_fragment(pr, fsubs)
+    if not pr then return false end
+    if pr.fragment == true then return true end
+    if pr.fragment == false then return false end
+    if pr.sub_id and fsubs and fsubs[pr.sub_id] then return true end
+    return false
+end
+
+local function make_frag_outbound(tag, use_w5, w5_ip, bind_brlan)
+    local sockopt = { mark = 255, domainStrategy = "UseIPv4", tcpNoDelay = true }
+    local ob = {
+        tag = tag,
+        protocol = "freedom",
+        settings = { fragment = { packets = "tlshello", length = "50-100", interval = "1-5" } },
+        streamSettings = { sockopt = sockopt }
+    }
+    if use_w5 and w5_ip then
+        ob.sendThrough = w5_ip
+        sockopt.interface = "phy1-sta0"
+    elseif bind_brlan then
+        sockopt.interface = "br-lan"
+    end
+    return ob
+end
+
+local function bind_outbound_wan(ob, pr, fsubs, use_w5, w5_ip, bind_brlan, frag_flags)
+    if wants_fragment(pr, fsubs) and is_frag_eligible(ob) then
+        ob.sendThrough = nil
+        ob.streamSettings.sockopt.interface = nil
+        if use_w5 and w5_ip then
+            ob.streamSettings.sockopt.dialerProxy = "frag_w5"
+            frag_flags.need_w5 = true
+        else
+            ob.streamSettings.sockopt.dialerProxy = "frag_main"
+            frag_flags.need_main = true
+            if bind_brlan then frag_flags.main_brlan = true end
+        end
+    else
+        if use_w5 and w5_ip then
+            ob.sendThrough = w5_ip
+            ob.streamSettings.sockopt.interface = "phy1-sta0"
+        elseif bind_brlan then
+            ob.streamSettings.sockopt.interface = "br-lan"
+        end
+    end
+end
+
 local function is_prof_active_eligible(pr, disabled_subs)
     if not pr or not pr.enabled then return false end
     if pr.sub_id and disabled_subs[pr.sub_id] then return false end
@@ -422,22 +482,19 @@ local function build_full_config(store, active_profile)
         }
     end
 
+    local fsubs = get_frag_subs(store)
+    local frag_flags = { need_main = false, need_w5 = false, main_brlan = false }
+
     local main_ob, err = profile_to_outbound(active_profile, "pub_1")
     if not main_ob then return nil, err end
-    if failover_active then
-        main_ob.sendThrough = w5_ip
-        main_ob.streamSettings.sockopt.interface = "phy1-sta0"
-    elseif use_dual_wan or (dw_mode == "failover") then
-        main_ob.streamSettings.sockopt.interface = "br-lan"
-    end
+    bind_outbound_wan(main_ob, active_profile, fsubs, failover_active, w5_ip, (not failover_active) and (use_dual_wan or dw_mode == "failover"), frag_flags)
     table.insert(outbounds, main_ob)
 
     local pub_count = 1
     if use_dual_wan then
         local w2_ob = profile_to_outbound(active_profile, "pub_2")
         if w2_ob then
-            w2_ob.sendThrough = w5_ip
-            w2_ob.streamSettings.sockopt.interface = "phy1-sta0"
+            bind_outbound_wan(w2_ob, active_profile, fsubs, true, w5_ip, false, frag_flags)
             table.insert(outbounds, w2_ob)
             pub_count = pub_count + 1
         end
@@ -455,10 +512,7 @@ local function build_full_config(store, active_profile)
         for i = 1, math.min(#extras, 2) do
             local eob = profile_to_outbound(extras[i], "pub_" .. tostring(pub_count + 1))
             if eob then
-                if failover_active then
-                    eob.sendThrough = w5_ip
-                    eob.streamSettings.sockopt.interface = "phy1-sta0"
-                end
+                bind_outbound_wan(eob, extras[i], fsubs, failover_active, w5_ip, false, frag_flags)
                 table.insert(outbounds, eob)
                 pub_count = pub_count + 1
             end
@@ -470,19 +524,13 @@ local function build_full_config(store, active_profile)
     for i, gp in ipairs(g_list) do
         local gob = profile_to_outbound(gp, "g_" .. tostring(i))
         if gob then
-            if failover_active then
-                gob.sendThrough = w5_ip
-                gob.streamSettings.sockopt.interface = "phy1-sta0"
-            elseif (use_dual_wan or dw_mode == "failover") and i == 1 then
-                gob.streamSettings.sockopt.interface = "br-lan"
-            end
+            bind_outbound_wan(gob, gp, fsubs, failover_active, w5_ip, (not failover_active) and (use_dual_wan or dw_mode == "failover") and (i == 1), frag_flags)
             table.insert(outbounds, gob)
             g_count = g_count + 1
             if use_dual_wan and #g_list == 1 then
                 local gob2 = profile_to_outbound(gp, "g_2")
                 if gob2 then
-                    gob2.sendThrough = w5_ip
-                    gob2.streamSettings.sockopt.interface = "phy1-sta0"
+                    bind_outbound_wan(gob2, gp, fsubs, true, w5_ip, false, frag_flags)
                     table.insert(outbounds, gob2)
                     g_count = g_count + 1
                 end
@@ -553,6 +601,7 @@ local function build_full_config(store, active_profile)
                 if not added_tags[tag] then
                     local pob = profile_to_outbound(pprof, tag)
                     if pob then
+                        bind_outbound_wan(pob, pprof, fsubs, failover_active, w5_ip, false, frag_flags)
                         table.insert(outbounds, pob)
                         added_tags[tag] = true
                     end
@@ -562,6 +611,13 @@ local function build_full_config(store, active_profile)
                 end
             end
         end
+    end
+
+    if frag_flags.need_main then
+        table.insert(outbounds, make_frag_outbound("frag_main", false, nil, frag_flags.main_brlan))
+    end
+    if frag_flags.need_w5 and w5_ip then
+        table.insert(outbounds, make_frag_outbound("frag_w5", true, w5_ip, false))
     end
 
     table.insert(rules, { type = "field", inboundTag = { "api" }, outboundTag = "api" })
@@ -730,6 +786,7 @@ end
 
 local function get_status(store)
     local dsubs = get_disabled_subs(store)
+    local fsubs = get_frag_subs(store)
     local g_list = pick_google_profiles(store)
     local eff_g = g_list[1]
     local g_names = {}
@@ -747,6 +804,7 @@ local function get_status(store)
                 port = p.port,
                 enabled = p.enabled,
                 special = (p.special == true),
+                fragment = wants_fragment(p, fsubs),
                 google_ok = (p.google_ok == true or (p.last_test and p.last_test.google_ok == true)),
                 google_clean = (p.last_test and p.last_test.google_clean == true),
                 last_test = p.last_test
@@ -1170,6 +1228,42 @@ elseif action == "toggle_special" then
     save_store(store)
     send_json(get_status(store))
 
+elseif action == "toggle_fragment" then
+    local id = body.id
+    local fsubs = get_frag_subs(store)
+    local found = nil
+    for _, p in ipairs(store.profiles) do
+        if p.id == id then found = p break end
+    end
+    if not found then return send_json({ ok = false, error = "Profile not found" }) end
+    found.fragment = not wants_fragment(found, fsubs)
+    save_store(store)
+    if store.active_id then
+        for _, p in ipairs(store.profiles) do
+            if p.id == store.active_id and p.enabled then apply_profile(p, store) break end
+        end
+    end
+    send_json(get_status(store))
+
+elseif action == "sub_toggle_fragment" then
+    local sub_id = body.id
+    local sub_obj = nil
+    for _, s in ipairs(store.subscriptions) do
+        if s.id == sub_id then sub_obj = s break end
+    end
+    if not sub_obj then return send_json({ ok = false, error = "Subscription not found" }) end
+    sub_obj.fragment = not (sub_obj.fragment == true)
+    for _, p in ipairs(store.profiles) do
+        if p.sub_id == sub_id then p.fragment = nil end
+    end
+    save_store(store)
+    if store.active_id then
+        for _, p in ipairs(store.profiles) do
+            if p.id == store.active_id and p.enabled then apply_profile(p, store) break end
+        end
+    end
+    send_json(get_status(store))
+
 elseif action == "pin_client" then
     local mac = (body.mac or ""):lower()
     local pid = body.profile_id or ""
@@ -1341,70 +1435,94 @@ elseif action == "test" then
     if found.sub_id and dsubs[found.sub_id] then
         return send_json({ ok = false, error = "Subscription is disabled" })
     end
-    local outbound, err = profile_to_outbound(found, "proxy")
-    if not outbound then return send_json({ ok = false, error = err }) end
+    local fsubs = get_frag_subs(store)
+    local base_frag = wants_fragment(found, fsubs)
 
-    local test_cfg = {
-        log = { loglevel = "none" },
-        dns = { servers = { "localhost" }, queryStrategy = "UseIPv4" },
-        inbounds = {{ tag = "in", port = 10899, listen = "127.0.0.1", protocol = "socks", settings = { udp = true } }},
-        outbounds = { outbound },
-        routing = { rules = {{ type = "field", inboundTag = { "in" }, outboundTag = "proxy" }} }
-    }
-    write_file("/tmp/xray_speedtest.json", json.stringify(test_cfg))
-    local test_bytes = is_quick and "400000" or "2000000"
-    local conn_t = is_quick and "4" or "6"
-    local max_t = is_quick and "7" or "12"
-    local g_cmd = is_quick and "" or "GAPI=$(curl -sS --connect-timeout 4 --max-time 6 -x socks5h://127.0.0.1:10899 'https://generativelanguage.googleapis.com/v1beta/models?key=test' 2>/dev/null | tr -d '\\r\\n' | head -c 300); GEMH=$(curl -sS -L --connect-timeout 4 --max-time 7 -x socks5h://127.0.0.1:10899 -A 'Mozilla/5.0' -o /tmp/gem_chk.html -w '%{http_code}|%{url_effective}' 'https://gemini.google.com/app' 2>/dev/null); GEMC=$(grep -ioE '\"[a-z]{2}\",\"en\"' /tmp/gem_chk.html 2>/dev/null | head -n 1); GEMB=$(grep -iEc 'isn.t currently supported|not available in your country|not supported in your country' /tmp/gem_chk.html 2>/dev/null || echo 0); rm -f /tmp/gem_chk.html; "
-    local p = io.popen("pkill -f '/tmp/xray_speedtest.json' 2>/dev/null || true; /usr/bin/xray -test -c /tmp/xray_speedtest.json >/dev/null 2>&1 || { rm -f /tmp/xray_speedtest.json; exit 0; }; GOMEMLIMIT=50MiB GOGC=30 /usr/bin/xray run -c /tmp/xray_speedtest.json </dev/null >/dev/null 2>&1 & XPID=$!; for i in 1 2 3 4; do kill -0 $XPID 2>/dev/null || break; netstat -tln 2>/dev/null | grep -q ':10899 ' && break; sleep 1; done; SPD=$(curl -sS --connect-timeout " .. conn_t .. " --max-time " .. max_t .. " -x socks5h://127.0.0.1:10899 -o /dev/null -w '%{http_code} %{time_starttransfer} %{speed_download}' 'https://speed.cloudflare.com/__down?bytes=" .. test_bytes .. "' 2>/dev/null); " .. g_cmd .. "echo \"$SPD\"; echo \"$GAPI\"; echo \"$GEMH\"; echo \"$GEMC|$GEMB\"; kill $XPID 2>/dev/null || true; rm -f /tmp/xray_speedtest.json")
-    local out = p:read("*a") or ""
-    p:close()
-    local lines = {}
-    for ln in out:gmatch("[^\r\n]+") do table.insert(lines, ln) end
-    local l1, l2, l3, l4 = lines[1] or "", lines[2] or "", lines[3] or "", lines[4] or ""
-    local code, ttfb, spd = l1:match("^(%d+)%s+([%d%.]+)%s+([%d%.]+)")
-    local prev_g_ok = (found.google_ok == true) or (found.last_test and found.last_test.google_ok == true) or false
-    local prev_g_clean = (found.last_test and found.last_test.google_clean == true) or false
-    local prev_gl = (found.last_test and found.last_test.google_gl) or ""
-    local google_ok, google_clean, gl = prev_g_ok, prev_g_clean, prev_gl
-    if not is_quick then
-        local gapi_ok = l2:find("API_KEY_INVALID", 1, true) ~= nil and not l2:lower():find("location is not supported", 1, true)
-        local gem_code, gem_url = l3:match("^(%d+)|(.*)$")
-        gem_url = (gem_url or ""):lower()
-        local gem_cc, gem_blocked = l4:match('^"([a-zA-Z][a-zA-Z])","en"|(%d+)$')
-        gl = (gem_cc or ""):upper()
-        local banned_gl = { IR=true, RU=true, BY=true, CN=true, HK=true, KP=true, SY=true, CU=true, AF=true, VE=true }
-        local gl_ok = (gl ~= "" and not banned_gl[gl])
-        local gem_ok = (gem_code == "200") and (tonumber(gem_blocked or "0") == 0) and not gem_url:find("sorry") and not gem_url:find("unavailable") and not gem_url:find("unsupported")
-        google_ok = gapi_ok and gl_ok and gem_ok
-        google_clean = google_ok and (gl ~= "")
-    end
-    local result
-    if code == "200" then
-        result = {
-            ok = true,
-            ttfb_ms = math.floor((tonumber(ttfb) or 0) * 1000),
-            speed_mbps = tonumber(string.format("%.2f", ((tonumber(spd) or 0) * 8) / 1000000)),
-            google_ok = google_ok,
-            google_clean = google_clean,
-            google_gl = gl,
-            tested_at = os.date("%H:%M")
+    local function run_single_test(use_frag)
+        local ob, err = profile_to_outbound(found, "proxy")
+        if not ob then return nil, err end
+        local outs = { ob }
+        local frag_on = use_frag and is_frag_eligible(ob)
+        if frag_on then
+            ob.sendThrough = nil
+            ob.streamSettings.sockopt.interface = nil
+            ob.streamSettings.sockopt.dialerProxy = "frag_t"
+            table.insert(outs, make_frag_outbound("frag_t", false, nil, false))
+        end
+        local test_cfg = {
+            log = { loglevel = "none" },
+            dns = { servers = { "localhost" }, queryStrategy = "UseIPv4" },
+            inbounds = {{ tag = "in", port = 10899, listen = "127.0.0.1", protocol = "socks", settings = { udp = true } }},
+            outbounds = outs,
+            routing = { rules = {{ type = "field", inboundTag = { "in" }, outboundTag = "proxy" }} }
         }
-    else
-        result = {
+        write_file("/tmp/xray_speedtest.json", json.stringify(test_cfg))
+        local test_bytes = is_quick and "400000" or "2000000"
+        local conn_t = is_quick and "4" or "6"
+        local max_t = is_quick and "7" or "12"
+        local g_cmd = is_quick and "" or "GAPI=$(curl -sS --connect-timeout 4 --max-time 6 -x socks5h://127.0.0.1:10899 'https://generativelanguage.googleapis.com/v1beta/models?key=test' 2>/dev/null | tr -d '\\r\\n' | head -c 300); GEMH=$(curl -sS -L --connect-timeout 4 --max-time 7 -x socks5h://127.0.0.1:10899 -A 'Mozilla/5.0' -o /tmp/gem_chk.html -w '%{http_code}|%{url_effective}' 'https://gemini.google.com/app' 2>/dev/null); GEMC=$(grep -ioE '\"[a-z]{2}\",\"en\"' /tmp/gem_chk.html 2>/dev/null | head -n 1); GEMB=$(grep -iEc 'isn.t currently supported|not available in your country|not supported in your country' /tmp/gem_chk.html 2>/dev/null || echo 0); rm -f /tmp/gem_chk.html; "
+        local p = io.popen("pkill -f '/tmp/xray_speedtest.json' 2>/dev/null || true; /usr/bin/xray -test -c /tmp/xray_speedtest.json >/dev/null 2>&1 || { rm -f /tmp/xray_speedtest.json; exit 0; }; GOMEMLIMIT=50MiB GOGC=30 /usr/bin/xray run -c /tmp/xray_speedtest.json </dev/null >/dev/null 2>&1 & XPID=$!; for i in 1 2 3 4; do kill -0 $XPID 2>/dev/null || break; netstat -tln 2>/dev/null | grep -q ':10899 ' && break; sleep 1; done; SPD=$(curl -sS --connect-timeout " .. conn_t .. " --max-time " .. max_t .. " -x socks5h://127.0.0.1:10899 -o /dev/null -w '%{http_code} %{time_starttransfer} %{speed_download}' 'https://speed.cloudflare.com/__down?bytes=" .. test_bytes .. "' 2>/dev/null); " .. g_cmd .. "echo \"$SPD\"; echo \"$GAPI\"; echo \"$GEMH\"; echo \"$GEMC|$GEMB\"; kill $XPID 2>/dev/null || true; rm -f /tmp/xray_speedtest.json")
+        local out = p:read("*a") or ""
+        p:close()
+        local lines = {}
+        for ln in out:gmatch("[^\r\n]+") do table.insert(lines, ln) end
+        local l1, l2, l3, l4 = lines[1] or "", lines[2] or "", lines[3] or "", lines[4] or ""
+        local code, ttfb, spd = l1:match("^(%d+)%s+([%d%.]+)%s+([%d%.]+)")
+        local prev_g_ok = (found.google_ok == true) or (found.last_test and found.last_test.google_ok == true) or false
+        local prev_g_clean = (found.last_test and found.last_test.google_clean == true) or false
+        local prev_gl = (found.last_test and found.last_test.google_gl) or ""
+        local google_ok, google_clean, gl = prev_g_ok, prev_g_clean, prev_gl
+        if not is_quick then
+            local gapi_ok = l2:find("API_KEY_INVALID", 1, true) ~= nil and not l2:lower():find("location is not supported", 1, true)
+            local gem_code, gem_url = l3:match("^(%d+)|(.*)$")
+            gem_url = (gem_url or ""):lower()
+            local gem_cc, gem_blocked = l4:match('^"([a-zA-Z][a-zA-Z])","en"|(%d+)$')
+            gl = (gem_cc or ""):upper()
+            local banned_gl = { IR=true, RU=true, BY=true, CN=true, HK=true, KP=true, SY=true, CU=true, AF=true, VE=true }
+            local gl_ok = (gl ~= "" and not banned_gl[gl])
+            local gem_ok = (gem_code == "200") and (tonumber(gem_blocked or "0") == 0) and not gem_url:find("sorry") and not gem_url:find("unavailable") and not gem_url:find("unsupported")
+            google_ok = gapi_ok and gl_ok and gem_ok
+            google_clean = google_ok and (gl ~= "")
+        end
+        if code == "200" then
+            return {
+                ok = true,
+                ttfb_ms = math.floor((tonumber(ttfb) or 0) * 1000),
+                speed_mbps = tonumber(string.format("%.2f", ((tonumber(spd) or 0) * 8) / 1000000)),
+                google_ok = google_ok,
+                google_clean = google_clean,
+                google_gl = gl,
+                fragment = frag_on,
+                tested_at = os.date("%H:%M")
+            }, nil, is_frag_eligible(ob)
+        end
+        return {
             ok = false,
             error = "Timeout or unreachable",
             google_ok = false,
             google_clean = false,
             google_gl = gl,
+            fragment = frag_on,
             tested_at = os.date("%H:%M")
-        }
+        }, nil, is_frag_eligible(ob)
+    end
+
+    local result, err, frag_elig = run_single_test(base_frag)
+    if not result then return send_json({ ok = false, error = err }) end
+    local auto_enabled_frag = false
+    if not is_quick and not base_frag and frag_elig and (not result.ok or (tonumber(result.speed_mbps) or 0) < 0.8) then
+        local r2 = run_single_test(true)
+        if r2 and r2.ok and ((not result.ok) or ((tonumber(r2.speed_mbps) or 0) >= 0.8 and (tonumber(r2.speed_mbps) or 0) > (tonumber(result.speed_mbps) or 0) * 1.5)) then
+            result = r2
+            auto_enabled_frag = true
+        end
     end
     -- Reload fresh store after slow speedtest so concurrent deletes/sub_deletes are never rolled back
     store = load_store()
     for _, p in ipairs(store.profiles) do
         if p.id == id then
-            p.google_ok = (code == "200") and google_ok or false
+            p.google_ok = (result.ok == true) and (result.google_ok == true) or false
+            if auto_enabled_frag then p.fragment = true end
             p.last_test = result
             save_store(store)
             break

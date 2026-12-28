@@ -719,12 +719,14 @@ function render(s) {
   document.getElementById("subCount").textContent = subs.length;
   document.getElementById("subs").innerHTML = subs.length ? subs.map(sb => {
     const en = sb.enabled !== false;
+    const fg = sb.fragment === true;
     return `<div class="glass-sub pitem" style="${en ? '' : 'opacity:.6;'}">
     <div class="pinfo">
-      <div class="pname">📡 ${esc(sb.name)} ${en ? '' : '<span class="badge off">Disabled</span>'}</div>
+      <div class="pname">📡 ${esc(sb.name)} ${fg ? '<span class="badge" style="color:#a78bfa;border-color:rgba(167,139,250,.55);background:rgba(167,139,250,.16);">🧩 Frag</span>' : ''} ${en ? '' : '<span class="badge off">Disabled</span>'}</div>
       <div class="pmeta">${esc(sb.url)} • Updated: ${esc(sb.updated || "")}</div>
     </div>
     <div class="pactions">
+      ${en ? `<button class="gbtn" onclick="toggleSubFrag('${sb.id}')" title="Enable TLS Fragment anti-DPI for all nodes in this subscription">${fg ? '🧩 Frag: ON' : '🧩 Frag'}</button>` : ''}
       ${en ? `<button class="gbtn primary" onclick="updateSub('${sb.id}', this)">↻ Update</button>` : ''}
       <button class="gbtn warn" onclick="toggleSub('${sb.id}')">${en ? 'Disable' : 'Enable'}</button>
       <button class="gbtn danger" onclick="delSub('${sb.id}')">Delete</button>
@@ -756,17 +758,20 @@ function render(s) {
     const cls = isAct && p.enabled ? "glass-sub pitem active" : "glass-sub pitem";
     const statusBadge = !p.enabled ? '<span class="badge off">Disabled</span>' : (isAct ? '<span class="badge on">Active (Public)</span>' : '');
     const spBadge = p.special ? '<span class="badge" style="color:var(--amber);border-color:rgba(251,191,36,.45);background:rgba(251,191,36,.14)">★ Special</span>' : '';
+    const fragBadge = p.fragment ? '<span class="badge" style="color:#a78bfa;border-color:rgba(167,139,250,.55);background:rgba(167,139,250,.16);" title="TLS Fragment Anti-DPI Enabled">🧩 Frag</span>' : '';
+    const canFrag = /\+(tls|reality)$/i.test(p.transport || "");
     const gBadge = isGEff
       ? `<span class="badge" style="color:#38bdf8;border-color:rgba(56,189,248,.65);background:rgba(56,189,248,.22);font-weight:700;" title="Active Google/AI Sanctions Route">G${isGPin ? ' ★' : ' Auto'}</span>`
       : (p.google_ok ? '<span class="badge" style="color:#38bdf8;border-color:rgba(56,189,248,.45);background:rgba(56,189,248,.12);font-weight:700;" title="Passes Google &amp; AI Sanctions">G</span>' : '');
     const subBadge = (p.sub_id && subMap[p.sub_id]) ? `<span class="badge">📡 ${esc(subMap[p.sub_id])}</span>` : '';
     return `<div class="${cls}">
       <div class="pinfo">
-        <div class="pname">${esc(p.name)} <span class="badge">${esc(p.protocol)}</span> ${subBadge} <span id="pill_${p.id}">${renderSpeedPill(p.id)}</span> ${gBadge} ${spBadge} ${statusBadge}</div>
+        <div class="pname">${esc(p.name)} <span class="badge">${esc(p.protocol)}</span> ${subBadge} <span id="pill_${p.id}">${renderSpeedPill(p.id)}</span> ${fragBadge} ${gBadge} ${spBadge} ${statusBadge}</div>
         <div class="pmeta">${esc(p.host)}:${p.port} • ${esc(p.transport)} <span id="test_${p.id}">${renderTestBadge(p.id)}</span></div>
       </div>
       <div class="pactions">
         <button class="gbtn" onclick="testProf('${p.id}', this)">⚡ Test</button>
+        ${canFrag ? `<button class="gbtn" onclick="toggleFrag('${p.id}')" title="Toggle TLS Fragment Anti-DPI">${p.fragment ? '🧩 Frag: ON' : '🧩 Frag'}</button>` : ''}
         <button class="gbtn" onclick="toggleSpecial('${p.id}')">${p.special ? 'Make Public' : '★ Special'}</button>
         ${(isAct && p.enabled) || p.special ? '' : `<button class="gbtn good" onclick="activate('${p.id}')">Use Public</button>`}
         <button class="gbtn warn" onclick="toggle('${p.id}')">${p.enabled ? 'Disable' : 'Enable'}</button>
@@ -811,6 +816,8 @@ async function updateSub(id, btn) {
   finally { btn.disabled = false; }
 }
 async function toggleSub(id) { toast("Updating subscription..."); render(await call("sub_toggle", { id })); toast("Subscription updated"); }
+async function toggleSubFrag(id) { toast("Updating subscription TLS Fragment..."); render(await call("sub_toggle_fragment", { id })); toast("Subscription TLS Fragment updated"); }
+async function toggleFrag(id) { toast("Updating TLS Fragment..."); render(await call("toggle_fragment", { id })); toast("TLS Fragment updated"); }
 async function delSub(id) { if (await glassConfirm("Delete this subscription and all its nodes?", "Delete Subscription")) { render(await call("sub_delete", { id })); toast("Subscription deleted"); } }
 async function addConfig() {
   const input = document.getElementById("uriInput").value.trim();
