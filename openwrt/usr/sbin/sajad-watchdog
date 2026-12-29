@@ -134,6 +134,12 @@ while true; do
             /etc/init.d/free-vpn-watch start >/dev/null 2>&1
         }
     fi
+    if ls /etc/rc.d/S*free-auto-switch >/dev/null 2>&1; then
+        pgrep -f "/usr/sbin/free-auto-switch" >/dev/null 2>&1 || {
+            log "free-auto-switch down -> restarting"
+            /etc/init.d/free-auto-switch start >/dev/null 2>&1
+        }
+    fi
 
     # 4. 5GHz STA (SLTE5GH) guard: protect OpenWrt 5GH & free 5 if TP-Link powers off
     STA_SSID="$(uci -q get wireless.wwan_5g.ssid 2>/dev/null)"

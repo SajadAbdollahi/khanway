@@ -85,8 +85,16 @@ end
 
 local cur_eligible = (active_prof ~= nil) and is_eligible(active_prof)
 
--- If already healthy and actively delivering >= 1.2 Mbps to Wi-Fi clients, skip check completely!
-if not in_direct_fb and cur_eligible and live_free_mbps() >= 1.2 then
+-- Tiny 0-bandwidth liveness probe through the live Xray SOCKS5 port (catches dead VPN even when br-free has direct traffic)
+local function live_vpn_alive()
+    local p = io.popen("curl -sS --connect-timeout 3 --max-time 4 -x socks5h://127.0.0.1:10808 -o /dev/null -w '%{http_code}' 'https://www.gstatic.com/generate_204' 2>/dev/null")
+    local code = p and (p:read("*a") or ""):gsub("%s+", "") or ""
+    if p then p:close() end
+    return (code == "204" or code == "200")
+end
+
+-- If already healthy and actively delivering >= 1.2 Mbps to Wi-Fi clients AND live VPN actually responds, skip check!
+if not in_direct_fb and cur_eligible and live_free_mbps() >= 1.2 and live_vpn_alive() then
     os.exit(0)
 end
 

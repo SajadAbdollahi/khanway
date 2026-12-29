@@ -539,9 +539,12 @@ local function build_full_config(store, active_profile)
     end
 
     table.insert(outbounds, { tag = "direct", protocol = "freedom", streamSettings = { sockopt = { mark = 255, domainStrategy = "UseIPv4", tcpNoDelay = true } } })
+    table.insert(outbounds, { tag = "dns_out", protocol = "dns" })
     table.insert(outbounds, { tag = "block", protocol = "blackhole" })
 
-    local rules = {}
+    local rules = {
+        { type = "field", inboundTag = { "tproxy-in" }, port = "53", network = "udp,tcp", outboundTag = "dns_out" }
+    }
     if store.adblock then
         table.insert(rules, { type = "field", domain = { "geosite:category-ads-all" }, outboundTag = "block" })
     end
@@ -656,13 +659,39 @@ local function build_full_config(store, active_profile)
         }
     end
 
+    local local_dns_domains = {}
+    local seen_dom = {}
+    if store.iran_bypass then
+        table.insert(local_dns_domains, "geosite:ir")
+        table.insert(local_dns_domains, "ext:iran.dat:ir")
+        table.insert(local_dns_domains, "regexp:.*\\.ir$")
+    end
+    for _, o in ipairs(outbounds) do
+        local addr = nil
+        if o.settings and type(o.settings.vnext) == "table" and o.settings.vnext[1] then
+            addr = o.settings.vnext[1].address
+        elseif o.settings and type(o.settings.servers) == "table" and o.settings.servers[1] then
+            addr = o.settings.servers[1].address
+        end
+        if type(addr) == "string" and addr ~= "" and not addr:match("^%d+%.%d+%.%d+%.%d+$") and not addr:find(":") and not seen_dom[addr] then
+            seen_dom[addr] = true
+            table.insert(local_dns_domains, "full:" .. addr)
+        end
+    end
+    local dns_servers = {}
+    if #local_dns_domains > 0 then
+        table.insert(dns_servers, { address = "localhost", domains = local_dns_domains })
+    end
+    table.insert(dns_servers, "https://1.1.1.1/dns-query")
+    table.insert(dns_servers, "8.8.8.8")
+
     local cfg = {
         log = { loglevel = "warning" },
-        dns = { servers = { "localhost" }, queryStrategy = "UseIPv4" },
+        dns = { servers = dns_servers, queryStrategy = "UseIPv4" },
         stats = {},
         api = { tag = "api", services = { "StatsService" } },
         policy = {
-            levels = { ["0"] = { handshake = 4, connIdle = 120, uplinkOnly = 2, downlinkOnly = 5 } },
+            levels = { ["0"] = { handshake = 4, connIdle = 45, uplinkOnly = 1, downlinkOnly = 2 } },
             system = { statsOutboundUplink = true, statsOutboundDownlink = true }
         },
         inbounds = {
@@ -1019,14 +1048,35 @@ elseif action == "sub_update" then
     end
     if not sub_obj then return send_json(get_status(store)) end
     local kept = {}
+    local old_by_key = {}
+    local old_by_name = {}
     for _, pr in ipairs(store.profiles) do
-        if pr.sub_id ~= sub_id then table.insert(kept, pr) end
+        if pr.sub_id ~= sub_id then
+            table.insert(kept, pr)
+        else
+            local k = tostring(pr.host or "") .. ":" .. tostring(pr.port or 0) .. ":" .. tostring(pr.transport or "")
+            if not old_by_key[k] then old_by_key[k] = pr end
+            if pr.name and not old_by_name[pr.name] then old_by_name[pr.name] = pr end
+        end
+    end
+    local function merge_old_meta(new_pr)
+        local k = tostring(new_pr.host or "") .. ":" .. tostring(new_pr.port or 0) .. ":" .. tostring(new_pr.transport or "")
+        local old = old_by_key[k] or (new_pr.name and old_by_name[new_pr.name])
+        if old then
+            new_pr.id = old.id
+            new_pr.enabled = old.enabled
+            new_pr.special = old.special
+            new_pr.fragment = old.fragment
+            new_pr.google_ok = old.google_ok
+            new_pr.last_test = old.last_test
+        end
+        return new_pr
     end
     local added = 0
     local json_profs = sub:match("^%s*[%[{]") and extract_json_profiles(sub, sub_id) or nil
     if json_profs and #json_profs > 0 then
         for _, pr in ipairs(json_profs) do
-            table.insert(kept, pr)
+            table.insert(kept, merge_old_meta(pr))
             added = added + 1
         end
     else
@@ -1037,7 +1087,7 @@ elseif action == "sub_update" then
                 idx = idx + 1
                 local out, meta = parse_uri_to_outbound(line, "proxy")
                 if out then
-                    table.insert(kept, {
+                    table.insert(kept, merge_old_meta({
                         id = unique_id(idx),
                         sub_id = sub_id,
                         name = meta.name,
@@ -1047,7 +1097,7 @@ elseif action == "sub_update" then
                         port = meta.port,
                         enabled = true,
                         uri = line
-                    })
+                    }))
                     added = added + 1
                 end
             end
@@ -1056,6 +1106,14 @@ elseif action == "sub_update" then
     store.profiles = kept
     sub_obj.updated = os.date("%Y-%m-%d %H:%M")
     save_store(store)
+    if store.active_id then
+        for _, pr in ipairs(store.profiles) do
+            if pr.id == store.active_id and pr.sub_id == sub_id and pr.enabled then
+                apply_profile(pr, store)
+                break
+            end
+        end
+    end
     local res = get_status(store)
     res.added = added
     send_json(res)
@@ -1456,12 +1514,14 @@ elseif action == "test" then
             outbounds = outs,
             routing = { rules = {{ type = "field", inboundTag = { "in" }, outboundTag = "proxy" }} }
         }
-        write_file("/tmp/xray_speedtest.json", json.stringify(test_cfg))
+        local tmp_cfg = "/tmp/xray_test_in_" .. unique_id(0) .. ".json"
+        write_file(tmp_cfg, json.stringify(test_cfg))
         local test_bytes = is_quick and "400000" or "2000000"
         local conn_t = is_quick and "4" or "6"
         local max_t = is_quick and "7" or "12"
         local g_cmd = is_quick and "" or "GAPI=$(curl -sS --connect-timeout 4 --max-time 6 -x socks5h://127.0.0.1:10899 'https://generativelanguage.googleapis.com/v1beta/models?key=test' 2>/dev/null | tr -d '\\r\\n' | head -c 300); GEMH=$(curl -sS -L --connect-timeout 4 --max-time 7 -x socks5h://127.0.0.1:10899 -A 'Mozilla/5.0' -o /tmp/gem_chk.html -w '%{http_code}|%{url_effective}' 'https://gemini.google.com/app' 2>/dev/null); GEMC=$(grep -ioE '\"[a-z]{2}\",\"en\"' /tmp/gem_chk.html 2>/dev/null | head -n 1); GEMB=$(grep -iEc 'isn.t currently supported|not available in your country|not supported in your country' /tmp/gem_chk.html 2>/dev/null || echo 0); rm -f /tmp/gem_chk.html; "
-        local p = io.popen("pkill -f '/tmp/xray_speedtest.json' 2>/dev/null || true; /usr/bin/xray -test -c /tmp/xray_speedtest.json >/dev/null 2>&1 || { rm -f /tmp/xray_speedtest.json; exit 0; }; GOMEMLIMIT=50MiB GOGC=30 /usr/bin/xray run -c /tmp/xray_speedtest.json </dev/null >/dev/null 2>&1 & XPID=$!; for i in 1 2 3 4; do kill -0 $XPID 2>/dev/null || break; netstat -tln 2>/dev/null | grep -q ':10899 ' && break; sleep 1; done; SPD=$(curl -sS --connect-timeout " .. conn_t .. " --max-time " .. max_t .. " -x socks5h://127.0.0.1:10899 -o /dev/null -w '%{http_code} %{time_starttransfer} %{speed_download}' 'https://speed.cloudflare.com/__down?bytes=" .. test_bytes .. "' 2>/dev/null); " .. g_cmd .. "echo \"$SPD\"; echo \"$GAPI\"; echo \"$GEMH\"; echo \"$GEMC|$GEMB\"; kill $XPID 2>/dev/null || true; rm -f /tmp/xray_speedtest.json")
+        local lock_acquire = "LOCK=/tmp/xray_test.lock; W=0; while ! mkdir \"$LOCK\" 2>/dev/null; do [ -n \"$(find \"$LOCK\" -maxdepth 0 -mmin +1 2>/dev/null)\" ] && rmdir \"$LOCK\" 2>/dev/null; W=$((W+1)); [ $W -ge 15 ] && { rmdir \"$LOCK\" 2>/dev/null; break; }; sleep 1; done; trap 'rm -f " .. shell_quote(tmp_cfg) .. " /tmp/xray_speedtest.json; rmdir \"$LOCK\" 2>/dev/null' EXIT; mv -f " .. shell_quote(tmp_cfg) .. " /tmp/xray_speedtest.json; "
+        local p = io.popen(lock_acquire .. "pkill -f '/tmp/xray_speedtest.json' 2>/dev/null || true; /usr/bin/xray -test -c /tmp/xray_speedtest.json >/dev/null 2>&1 || exit 0; GOMEMLIMIT=50MiB GOGC=30 /usr/bin/xray run -c /tmp/xray_speedtest.json </dev/null >/dev/null 2>&1 & XPID=$!; for i in 1 2 3 4; do kill -0 $XPID 2>/dev/null || break; netstat -tln 2>/dev/null | grep -q ':10899 ' && break; sleep 1; done; SPD=$(curl -sS --connect-timeout " .. conn_t .. " --max-time " .. max_t .. " -x socks5h://127.0.0.1:10899 -o /dev/null -w '%{http_code} %{time_starttransfer} %{speed_download}' 'https://speed.cloudflare.com/__down?bytes=" .. test_bytes .. "' 2>/dev/null); " .. g_cmd .. "echo \"$SPD\"; echo \"$GAPI\"; echo \"$GEMH\"; echo \"$GEMC|$GEMB\"; kill $XPID 2>/dev/null || true")
         local out = p:read("*a") or ""
         p:close()
         local lines = {}
