@@ -377,13 +377,17 @@ local function pick_google_profiles(store)
             table.insert(cands, pr)
         end
     end
-    table.sort(cands, function(a, b)
-        local ca = (a.last_test and a.last_test.google_clean == true) and 1000 or 0
-        local cb = (b.last_test and b.last_test.google_clean == true) and 1000 or 0
-        local sa = ca + ((a.last_test and a.last_test.ok and tonumber(a.last_test.speed_mbps)) or 0.1)
-        local sb = cb + ((b.last_test and b.last_test.ok and tonumber(b.last_test.speed_mbps)) or 0.1)
-        return sa > sb
-    end)
+    local function g_score(pr)
+        local lt = pr.last_test
+        local ok = lt and lt.ok == true
+        local spd = ok and (tonumber(lt.speed_mbps) or 0.1) or 0.05
+        local lat = math.max((ok and (tonumber(lt.ttfb_ms) or 2000) or 4000) / 1000, 0.35)
+        local q = spd / math.sqrt(lat)
+        local clean = (lt and lt.google_clean == true) and 100 or 0
+        local alive = ok and 50 or 0
+        return clean + alive + q
+    end
+    table.sort(cands, function(a, b) return g_score(a) > g_score(b) end)
     for _, pr in ipairs(cands) do
         if #list >= 3 then break end
         table.insert(list, pr)
@@ -502,9 +506,11 @@ local function build_full_config(store, active_profile)
 
     local dsubs = get_disabled_subs(store)
     if store.multi_balance then
+        local act_spd = (active_profile.last_test and active_profile.last_test.ok and tonumber(active_profile.last_test.speed_mbps)) or 0
+        local min_extra_spd = math.max(1.5, act_spd * 0.5)
         local extras = {}
         for _, pr in ipairs(store.profiles) do
-            if is_prof_active_eligible(pr, dsubs) and not pr.special and pr.id ~= active_profile.id and pr.last_test and pr.last_test.ok and (tonumber(pr.last_test.speed_mbps) or 0) >= 1.0 and (tonumber(pr.last_test.ttfb_ms) or 9999) <= 2200 then
+            if is_prof_active_eligible(pr, dsubs) and not pr.special and pr.id ~= active_profile.id and pr.last_test and pr.last_test.ok and (tonumber(pr.last_test.speed_mbps) or 0) >= min_extra_spd and (tonumber(pr.last_test.ttfb_ms) or 9999) <= 2000 then
                 table.insert(extras, pr)
             end
         end
@@ -672,6 +678,8 @@ local function build_full_config(store, active_profile)
             addr = o.settings.vnext[1].address
         elseif o.settings and type(o.settings.servers) == "table" and o.settings.servers[1] then
             addr = o.settings.servers[1].address
+        elseif o.settings and type(o.settings.address) == "string" then
+            addr = o.settings.address
         end
         if type(addr) == "string" and addr ~= "" and not addr:match("^%d+%.%d+%.%d+%.%d+$") and not addr:find(":") and not seen_dom[addr] then
             seen_dom[addr] = true
@@ -761,6 +769,9 @@ local function extract_json_profiles(sub_text, sub_id)
                 elseif ob.settings and type(ob.settings.servers) == "table" and ob.settings.servers[1] then
                     host = ob.settings.servers[1].address or ""
                     port = tonumber(ob.settings.servers[1].port or 0) or 0
+                elseif ob.settings and type(ob.settings.address) == "string" then
+                    host = ob.settings.address or ""
+                    port = tonumber(ob.settings.port or 0) or 0
                 end
                 local net = (ob.streamSettings and ob.streamSettings.network) or "tcp"
                 local sec = (ob.streamSettings and ob.streamSettings.security) or "none"
@@ -1050,25 +1061,40 @@ elseif action == "sub_update" then
     local kept = {}
     local old_by_key = {}
     local old_by_name = {}
+    local used_ids = {}
     for _, pr in ipairs(store.profiles) do
         if pr.sub_id ~= sub_id then
             table.insert(kept, pr)
+            used_ids[pr.id] = true
         else
-            local k = tostring(pr.host or "") .. ":" .. tostring(pr.port or 0) .. ":" .. tostring(pr.transport or "")
-            if not old_by_key[k] then old_by_key[k] = pr end
-            if pr.name and not old_by_name[pr.name] then old_by_name[pr.name] = pr end
+            local h, pt = tostring(pr.host or ""), tonumber(pr.port or 0) or 0
+            if h ~= "" and pt > 0 then
+                local k = h .. ":" .. tostring(pt) .. ":" .. tostring(pr.transport or "")
+                if not old_by_key[k] then old_by_key[k] = pr end
+            end
+            if pr.name and pr.name ~= "" and not old_by_name[pr.name] then old_by_name[pr.name] = pr end
         end
     end
     local function merge_old_meta(new_pr)
-        local k = tostring(new_pr.host or "") .. ":" .. tostring(new_pr.port or 0) .. ":" .. tostring(new_pr.transport or "")
-        local old = old_by_key[k] or (new_pr.name and old_by_name[new_pr.name])
-        if old then
+        local h, pt = tostring(new_pr.host or ""), tonumber(new_pr.port or 0) or 0
+        local old = nil
+        if h ~= "" and pt > 0 then
+            local k = h .. ":" .. tostring(pt) .. ":" .. tostring(new_pr.transport or "")
+            old = old_by_key[k]
+        end
+        if not old and new_pr.name and new_pr.name ~= "" then
+            old = old_by_name[new_pr.name]
+        end
+        if old and not used_ids[old.id] then
+            used_ids[old.id] = true
             new_pr.id = old.id
             new_pr.enabled = old.enabled
             new_pr.special = old.special
             new_pr.fragment = old.fragment
             new_pr.google_ok = old.google_ok
             new_pr.last_test = old.last_test
+        else
+            used_ids[new_pr.id] = true
         end
         return new_pr
     end
