@@ -123,6 +123,17 @@ local function measure_speed()
     return code, mbps, ttfb_ms
 end
 
+local function check_vpn_healthy()
+    -- If direct foreign IPs are blocked/throttled by ISP filtering wave while Iran-relay VPN is healthy,
+    -- do NOT needlessly reconnect/reboot the MobinNet modem and drop active connections!
+    local out = cmd_out("curl -sS -m 10 --connect-timeout 4 -x socks5h://127.0.0.1:10808 -o /dev/null -w '%{http_code} %{time_starttransfer} %{speed_download}' 'https://speed.cloudflare.com/__down?bytes=1000000' 2>/dev/null")
+    local code, ttfb, bps = out:match("^(%d+)%s+([%d%.]+)%s+([%d%.]+)")
+    code = tonumber(code) or 0
+    local mbps = math.floor(((tonumber(bps) or 0) * 8 / 1000000) * 100 + 0.5) / 100
+    local ttfb_ms = math.floor((tonumber(ttfb) or 0) * 1000 + 0.5)
+    return (code == 200 and mbps >= 1.5), mbps, ttfb_ms
+end
+
 local function huawei_login(ip, user, pass)
     local url_base = "http://" .. ip
     local xml = cmd_out("curl -sS -m 5 " .. sh_quote(url_base .. "/api/webserver/SesTokInfo") .. " 2>/dev/null")
@@ -343,6 +354,19 @@ local ok_exec, err_exec = pcall(function()
             return
         end
 
+        -- Guard: if direct foreign test failed/slowed because ISP blocked direct foreign IPs,
+        -- check whether active Iran-relay VPN (10808) is still healthy before touching the modem
+        local vpn_ok, vpn_mbps, vpn_ttfb = check_vpn_healthy()
+        if vpn_ok then
+            state.last_mbps = vpn_mbps
+            state.last_ttfb_ms = vpn_ttfb
+            state.low_streak = 0
+            state.last_error = ""
+            save_state(state)
+            log_msg(string.format("Direct foreign low/blocked (%.2f Mbps), but VPN tunnel healthy (%.2f Mbps, %dms) -> skipping modem refresh", mbps, vpn_mbps, vpn_ttfb))
+            return
+        end
+
         -- Speed is below threshold: confirm once more after 40s before taking action
         state.low_streak = state.low_streak + 1
         save_state(state)
@@ -359,6 +383,16 @@ local ok_exec, err_exec = pcall(function()
             state.low_streak = 0
             save_state(state)
             log_msg(string.format("Recovered on re-check: %.2f Mbps - skipping refresh", mbps2))
+            return
+        end
+        local vpn_ok2, vpn_mbps2, vpn_ttfb2 = check_vpn_healthy()
+        if vpn_ok2 then
+            state.last_mbps = vpn_mbps2
+            state.last_ttfb_ms = vpn_ttfb2
+            state.low_streak = 0
+            state.last_error = ""
+            save_state(state)
+            log_msg(string.format("Direct still low (%.2f Mbps), but VPN tunnel healthy (%.2f Mbps, %dms) -> skipping modem refresh", mbps2, vpn_mbps2, vpn_ttfb2))
             return
         end
 
