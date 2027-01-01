@@ -383,8 +383,10 @@
       <div class="row" style="margin-top:0;gap:8px;flex-wrap:wrap;align-items:center;">
         <button id="emBtnOff" class="gbtn" onclick="setEmergency('off')">Normal VPN</button>
         <button id="emBtnHy2" class="gbtn" onclick="setEmergency('hysteria2')" title="UDP Port-Hopping 20000-25000 + Salamander obfuscation">⚡ Hysteria2 (UDP-Hop)</button>
+        <button id="emBtnIcmp" class="gbtn" onclick="setEmergency('icmp_wg')" title="WireGuard hidden inside pure ICMP ping packets (works when TCP & UDP are blocked)">🧲 ICMP + WireGuard</button>
         <button id="emBtnDnsttDir" class="gbtn" onclick="setEmergency('dnstt_direct')" title="Pure UDP 53 DNS tunnel direct to Europe VPS">📡 dnstt Direct (UDP 53)</button>
         <button id="emBtnDnsttRec" class="gbtn" onclick="setEmergency('dnstt_recursive')" title="Blackout DNS tunnel via Iranian recursive resolver">🛡️ dnstt Blackout (Recursive)</button>
+        <button id="emBtnTor" class="gbtn" onclick="setEmergency('tor_snowflake')" title="Tor via Snowflake WebRTC bridges — zero dependency on your VPS IPs">🧅 Tor (Snowflake)</button>
         <button id="emBtnTest" class="gbtn good" onclick="testEmergency(this)" style="display:none;">⚡ Test Tunnel</button>
       </div>
       <div id="emResolverRow" class="row" style="margin-top:10px;gap:8px;flex-wrap:wrap;align-items:center;">
@@ -711,17 +713,19 @@ function render(s) {
   const emBadge = document.getElementById("emStateBadge");
   const emRes = document.getElementById("emResolver");
   if (emRes && s.emergency_resolver && document.activeElement !== emRes) emRes.value = s.emergency_resolver;
-  const emLabels = { off: "Active: Normal VPN", hysteria2: "Active: ⚡ Hysteria2", dnstt_direct: "Active: 📡 dnstt Direct", dnstt_recursive: "Active: 🛡️ dnstt Blackout" };
+  const emLabels = { off: "Active: Normal VPN", hysteria2: "Active: ⚡ Hysteria2", icmp_wg: "Active: 🧲 ICMP + WireGuard", dnstt_direct: "Active: 📡 dnstt Direct", dnstt_recursive: "Active: 🛡️ dnstt Blackout", tor_snowflake: "Active: 🧅 Tor Snowflake" };
   if (emBadge) {
     emBadge.className = emMode === "off" ? "badge on" : (s.emergency_running ? "badge" : "badge off");
     emBadge.style.cssText = emMode === "off" ? "" : (s.emergency_running ? "color:#f472b6;border-color:rgba(244,114,182,.6);background:rgba(244,114,182,.18);" : "");
     emBadge.textContent = (emLabels[emMode] || emMode) + (emMode !== "off" ? (s.emergency_running ? " • Running" : " • Starting") : "");
   }
-  const bOff = document.getElementById("emBtnOff"), bHy2 = document.getElementById("emBtnHy2"), bDir = document.getElementById("emBtnDnsttDir"), bRec = document.getElementById("emBtnDnsttRec"), bTst = document.getElementById("emBtnTest");
+  const bOff = document.getElementById("emBtnOff"), bHy2 = document.getElementById("emBtnHy2"), bIcmp = document.getElementById("emBtnIcmp"), bDir = document.getElementById("emBtnDnsttDir"), bRec = document.getElementById("emBtnDnsttRec"), bTor = document.getElementById("emBtnTor"), bTst = document.getElementById("emBtnTest");
   if (bOff) { bOff.className = emMode === "off" ? "gbtn good" : "gbtn"; bOff.textContent = (emMode === "off" ? "✓ " : "") + "Normal VPN"; }
   if (bHy2) { bHy2.disabled = !s.emergency_hy2_ready; bHy2.className = emMode === "hysteria2" ? "gbtn primary" : "gbtn"; bHy2.textContent = (emMode === "hysteria2" ? "✓ " : "") + "⚡ Hysteria2 (UDP-Hop)"; }
+  if (bIcmp) { bIcmp.disabled = !s.emergency_icmp_ready; bIcmp.className = emMode === "icmp_wg" ? "gbtn primary" : "gbtn"; bIcmp.textContent = (emMode === "icmp_wg" ? "✓ " : "") + "🧲 ICMP + WireGuard"; }
   if (bDir) { bDir.disabled = !s.emergency_dnstt_ready; bDir.className = emMode === "dnstt_direct" ? "gbtn warn" : "gbtn"; bDir.textContent = (emMode === "dnstt_direct" ? "✓ " : "") + "📡 dnstt Direct (UDP 53)"; }
   if (bRec) { bRec.disabled = !s.emergency_dnstt_ready; bRec.className = emMode === "dnstt_recursive" ? "gbtn danger" : "gbtn"; bRec.textContent = (emMode === "dnstt_recursive" ? "✓ " : "") + "🛡️ dnstt Blackout (Recursive)"; }
+  if (bTor) { bTor.disabled = !s.emergency_tor_ready; bTor.className = emMode === "tor_snowflake" ? "gbtn primary" : "gbtn"; bTor.textContent = (emMode === "tor_snowflake" ? "✓ " : "") + "🧅 Tor (Snowflake)"; }
   if (bTst) bTst.style.display = emMode !== "off" ? "" : "none";
   const hb = document.getElementById("healthBadge");
   if (hb) {

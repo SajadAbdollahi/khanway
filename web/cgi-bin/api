@@ -417,8 +417,15 @@ end
 
 local function get_emergency_mode(store)
     local m = store.emergency_mode
-    if m == "hysteria2" or m == "dnstt_direct" or m == "dnstt_recursive" then return m end
+    if m == "hysteria2" or m == "icmp_wg" or m == "tor_snowflake" or m == "dnstt_direct" or m == "dnstt_recursive" then return m end
     return "off"
+end
+
+local function get_emergency_port(mode)
+    if mode == "hysteria2" then return 10879
+    elseif mode == "icmp_wg" then return 10876
+    elseif mode == "tor_snowflake" then return 9050
+    else return 10878 end
 end
 
 local function file_exists_path(path)
@@ -500,7 +507,7 @@ local function build_full_config(store, active_profile)
     end
 
     if em_mode ~= "off" then
-        local em_port = (em_mode == "hysteria2") and 10879 or 10878
+        local em_port = get_emergency_port(em_mode)
         local em_ob = {
             tag = "pub_1",
             protocol = "socks",
@@ -992,8 +999,10 @@ local function get_status(store)
         emergency_mode = get_emergency_mode(store),
         emergency_resolver = store.emergency_resolver or "192.168.1.1",
         emergency_hy2_ready = file_exists_path("/usr/sbin/hysteria") and file_exists_path("/etc/emergency-vpn/hysteria2-client.yaml"),
+        emergency_icmp_ready = file_exists_path("/usr/sbin/udp2raw") and file_exists_path("/usr/sbin/wireproxy") and file_exists_path("/etc/emergency-vpn/wireproxy.conf"),
+        emergency_tor_ready = (os.execute("which tor >/dev/null 2>&1") == 0) and file_exists_path("/etc/emergency-vpn/torrc-snowflake"),
         emergency_dnstt_ready = file_exists_path("/usr/sbin/dnstt-client") and file_exists_path("/etc/emergency-vpn/dnstt.pub"),
-        emergency_running = (os.execute("pidof hysteria >/dev/null 2>&1 || pidof dnstt-client >/dev/null 2>&1") == 0),
+        emergency_running = (os.execute("pidof hysteria >/dev/null 2>&1 || pidof dnstt-client >/dev/null 2>&1 || pidof wireproxy >/dev/null 2>&1 || pidof tor >/dev/null 2>&1") == 0),
         auth_enabled = (store.panel_pass ~= nil and store.panel_pass ~= ""),
         subscriptions = store.subscriptions,
         client_pins = store.client_pins,
@@ -1385,7 +1394,7 @@ elseif action == "activate" then
 
 elseif action == "emergency_set" then
     local mode = tostring(body.mode or "off")
-    if mode ~= "off" and mode ~= "hysteria2" and mode ~= "dnstt_direct" and mode ~= "dnstt_recursive" then
+    if mode ~= "off" and mode ~= "hysteria2" and mode ~= "icmp_wg" and mode ~= "tor_snowflake" and mode ~= "dnstt_direct" and mode ~= "dnstt_recursive" then
         return send_json({ ok = false, error = "Invalid emergency mode" })
     end
     local resolver = tostring(body.resolver or store.emergency_resolver or "192.168.1.1"):gsub("%s+", "")
@@ -1414,6 +1423,12 @@ elseif action == "emergency_set" then
     if mode == "hysteria2" and not (file_exists_path("/usr/sbin/hysteria") and file_exists_path("/etc/emergency-vpn/hysteria2-client.yaml")) then
         return send_json({ ok = false, error = "Hysteria2 client not installed on router" })
     end
+    if mode == "icmp_wg" and not (file_exists_path("/usr/sbin/udp2raw") and file_exists_path("/usr/sbin/wireproxy") and file_exists_path("/etc/emergency-vpn/wireproxy.conf")) then
+        return send_json({ ok = false, error = "ICMP+WireGuard client not installed on router" })
+    end
+    if mode == "tor_snowflake" and not ((os.execute("which tor >/dev/null 2>&1") == 0) and file_exists_path("/etc/emergency-vpn/torrc-snowflake")) then
+        return send_json({ ok = false, error = "Tor Snowflake not installed on router" })
+    end
     if (mode == "dnstt_direct" or mode == "dnstt_recursive") and not (file_exists_path("/usr/sbin/dnstt-client") and file_exists_path("/etc/emergency-vpn/dnstt.pub")) then
         return send_json({ ok = false, error = "dnstt-client not installed on router" })
     end
@@ -1423,7 +1438,7 @@ elseif action == "emergency_set" then
     write_file("/etc/emergency-vpn/mode", mode .. "\n")
     save_store(store)
     os.execute("/etc/init.d/emergency-tunnel restart >/dev/null 2>&1")
-    local eport = (mode == "hysteria2") and "10879" or "10878"
+    local eport = tostring(get_emergency_port(mode))
     os.execute("for i in 1 2 3 4; do netstat -tln 2>/dev/null | grep -q ':" .. eport .. " ' && break; sleep 1; done")
     local ok, err = apply_profile(nil, store)
     if not ok then return send_json({ ok = false, error = err }) end
@@ -1435,15 +1450,22 @@ elseif action == "emergency_test" then
     if em == "off" then
         return send_json({ ok = false, error = "Activate an emergency mode first to test it" })
     end
-    local eport = (em == "hysteria2") and "10879" or "10878"
-    local p = io.popen("curl -sS --connect-timeout 8 --max-time 16 -x socks5h://127.0.0.1:" .. eport .. " -w '\\n%{http_code} %{time_starttransfer}' 'https://api.ipify.org' 2>/dev/null")
+    local eport = tostring(get_emergency_port(em))
+    local max_t = (em == "tor_snowflake") and "25" or "16"
+    local p = io.popen("curl -sS --connect-timeout 10 --max-time " .. max_t .. " -x socks5h://127.0.0.1:" .. eport .. " -w '\\n%{http_code} %{time_starttransfer}' 'https://api.ipify.org' 2>/dev/null")
     local raw = p:read("*a") or ""
     p:close()
     local ip, code, ttfb = raw:match("^([%d%.]+)%s*\n(%d+)%s+([%d%.]+)")
     if code == "200" and ip then
         send_json({ ok = true, mode = em, ip = ip, ttfb_ms = math.floor((tonumber(ttfb) or 0) * 1000) })
     else
-        send_json({ ok = false, mode = em, error = "Emergency tunnel did not respond (timeout)" })
+        local extra = ""
+        if em == "tor_snowflake" then
+            local tl = read_file("/tmp/tor-emergency.log") or ""
+            local pct = tl:match("Bootstrapped (%d+%%)[^\\n]*$") or tl:match("Bootstrapped (%d+%%)")
+            if pct then extra = " (Tor bootstrapping: " .. pct .. " — retry in 15s)" end
+        end
+        send_json({ ok = false, mode = em, error = "Emergency tunnel did not respond" .. extra })
     end
 
 elseif action == "toggle" then
