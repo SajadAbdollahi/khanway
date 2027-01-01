@@ -369,6 +369,34 @@
       </div>
     </div>
 
+    <div class="glass-card section" id="emergencySection">
+      <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px;">
+        <h2 style="margin:0;">🆘 Emergency Anti-Censorship Tunnels (Router-Wide)</h2>
+        <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+          <span id="emStateBadge" class="badge">OFF (Normal VPN)</span>
+          <span id="emTestOut" style="font-size:12px;color:var(--muted);"></span>
+        </div>
+      </div>
+      <div style="font-size:12px;color:var(--muted);margin-bottom:10px;">
+        Activates directly on the router for all <b>free</b> &amp; <b>free 5</b> devices (clean NL exit <code>156.236.31.26</code>). Auto-Switch pauses while Emergency Mode is active; clicking <b>OFF</b> or any normal profile restores standard VPN.
+      </div>
+      <div class="row" style="margin-top:0;gap:8px;flex-wrap:wrap;align-items:center;">
+        <button id="emBtnOff" class="gbtn" onclick="setEmergency('off')">Normal VPN (OFF)</button>
+        <button id="emBtnHy2" class="gbtn primary" onclick="setEmergency('hysteria2')" title="UDP Port-Hopping 20000-25000 + Salamander obfuscation">⚡ Hysteria2 (UDP-Hop)</button>
+        <button id="emBtnDnsttDir" class="gbtn warn" onclick="setEmergency('dnstt_direct')" title="Pure UDP 53 DNS tunnel direct to Europe VPS">📡 dnstt Direct (UDP 53)</button>
+        <button id="emBtnDnsttRec" class="gbtn danger" onclick="setEmergency('dnstt_recursive')" title="Blackout DNS tunnel via Iranian recursive resolver">🛡️ dnstt Blackout (Recursive)</button>
+        <button id="emBtnTest" class="gbtn good" onclick="testEmergency(this)" style="display:none;">⚡ Test Tunnel</button>
+      </div>
+      <div class="row" style="margin-top:10px;gap:8px;flex-wrap:wrap;align-items:center;">
+        <span style="font-size:12px;color:var(--muted);">Recursive DNS Resolver:</span>
+        <input type="text" id="emResolver" value="192.168.1.1" placeholder="e.g. 192.168.1.1" style="width:145px;padding:6px 10px;font-size:12.5px;">
+        <button class="gbtn" style="padding:5px 9px;font-size:11.5px;" onclick="document.getElementById('emResolver').value='192.168.1.1'">Modem (192.168.1.1)</button>
+        <button class="gbtn" style="padding:5px 9px;font-size:11.5px;" onclick="document.getElementById('emResolver').value='178.22.122.100'">Shecan (178.22.122.100)</button>
+        <button class="gbtn" style="padding:5px 9px;font-size:11.5px;" onclick="document.getElementById('emResolver').value='185.51.200.2'">403/Radar (185.51.200.2)</button>
+        <button class="gbtn" style="padding:5px 9px;font-size:11.5px;" onclick="document.getElementById('emResolver').value='8.8.8.8'">Google (8.8.8.8)</button>
+      </div>
+    </div>
+
     <div class="glass-card section">
       <h2>Subscriptions (<span id="subCount">0</span>)</h2>
       <div class="row" style="margin-top:0; margin-bottom:12px;">
@@ -671,11 +699,29 @@ function renderTestBadge(id) {
 }
 function render(s) {
   if (!s || !s.ok) { toast(s && s.error ? s.error : "Error", true); return; }
+  const emMode = s.emergency_mode || "off";
   document.getElementById("xrayState").innerHTML = s.xray_running
-    ? (s.direct_fallback_active
-      ? '<span class="badge" style="color:var(--amber);border-color:rgba(251,191,36,.55);background:rgba(251,191,36,.16);">Running (Direct Fallback)</span>'
-      : '<span class="badge on">Running</span>')
+    ? (emMode !== "off"
+      ? `<span class="badge" style="color:#f472b6;border-color:rgba(244,114,182,.6);background:rgba(244,114,182,.18);">Running (🆘 ${esc(emMode)})</span>`
+      : (s.direct_fallback_active
+        ? '<span class="badge" style="color:var(--amber);border-color:rgba(251,191,36,.55);background:rgba(251,191,36,.16);">Running (Direct Fallback)</span>'
+        : '<span class="badge on">Running</span>'))
     : (s.manually_paused ? '<span class="badge off">Paused (Manual)</span>' : '<span class="badge off">Stopped</span>');
+
+  const emBadge = document.getElementById("emStateBadge");
+  const emRes = document.getElementById("emResolver");
+  if (emRes && s.emergency_resolver && document.activeElement !== emRes) emRes.value = s.emergency_resolver;
+  const emLabels = { off: "OFF (Normal VPN)", hysteria2: "⚡ Hysteria2 Active", dnstt_direct: "📡 dnstt Direct Active", dnstt_recursive: "🛡️ dnstt Blackout Active" };
+  if (emBadge) {
+    emBadge.className = emMode === "off" ? "badge" : (s.emergency_running ? "badge on" : "badge off");
+    emBadge.textContent = (emLabels[emMode] || emMode) + (emMode !== "off" ? (s.emergency_running ? " • Running" : " • Starting") : "");
+  }
+  const bOff = document.getElementById("emBtnOff"), bHy2 = document.getElementById("emBtnHy2"), bDir = document.getElementById("emBtnDnsttDir"), bRec = document.getElementById("emBtnDnsttRec"), bTst = document.getElementById("emBtnTest");
+  if (bOff) bOff.style.opacity = emMode === "off" ? "1" : "0.7";
+  if (bHy2) { bHy2.disabled = !s.emergency_hy2_ready; bHy2.style.boxShadow = emMode === "hysteria2" ? "0 0 0 2px #38bdf8" : ""; }
+  if (bDir) { bDir.disabled = !s.emergency_dnstt_ready; bDir.style.boxShadow = emMode === "dnstt_direct" ? "0 0 0 2px #fbbf24" : ""; }
+  if (bRec) { bRec.disabled = !s.emergency_dnstt_ready; bRec.style.boxShadow = emMode === "dnstt_recursive" ? "0 0 0 2px #f87171" : ""; }
+  if (bTst) bTst.style.display = emMode !== "off" ? "" : "none";
   const hb = document.getElementById("healthBadge");
   if (hb) {
     const ld = s.load1 ? ` • Load ${s.load1}` : "";
@@ -840,6 +886,30 @@ async function pinClient(mac, profile_id) {
 }
 async function del(id) { if (await glassConfirm("Delete this config?", "Delete Config")) { render(await call("delete", { id })); toast("Deleted"); } }
 async function svc(cmd) { toast("Applying " + cmd + "..."); render(await call("service", { cmd })); toast(cmd + " done"); }
+async function setEmergency(mode) {
+  const resolver = (document.getElementById("emResolver")?.value || "192.168.1.1").trim();
+  const out = document.getElementById("emTestOut");
+  if (out) out.textContent = "";
+  toast(mode === "off" ? "Restoring Normal VPN..." : ("Activating Emergency: " + mode + "..."));
+  const res = await call("emergency_set", { mode, resolver });
+  render(res);
+  if (res && res.ok) toast(mode === "off" ? "Normal VPN restored" : ("Emergency " + mode + " active!"));
+}
+async function testEmergency(btn) {
+  btn.disabled = true;
+  const out = document.getElementById("emTestOut");
+  if (out) out.textContent = "Testing tunnel...";
+  try {
+    const r = await call("emergency_test", {});
+    if (r && r.ok) {
+      if (out) out.innerHTML = `<span class="badge on">✅ Exit IP: ${esc(r.ip)} • ${r.ttfb_ms} ms</span>`;
+      toast(`Emergency OK: ${r.ip} (${r.ttfb_ms} ms)`);
+    } else {
+      if (out) out.innerHTML = `<span class="badge off">❌ ${esc(r && r.error ? r.error : "Failed")}</span>`;
+      toast((r && r.error) || "Emergency test failed", true);
+    }
+  } finally { btn.disabled = false; }
+}
 async function setDualWanMode(mode) { toast("Setting 2nd ISP mode: " + mode + "..."); render(await call("service", { cmd: "dual_wan_mode", mode })); toast("2nd ISP mode: " + mode); }
 async function testProf(id, btn) {
   btn.disabled = true;

@@ -415,6 +415,18 @@ local function get_dual_wan_mode(store)
     return "failover"
 end
 
+local function get_emergency_mode(store)
+    local m = store.emergency_mode
+    if m == "hysteria2" or m == "dnstt_direct" or m == "dnstt_recursive" then return m end
+    return "off"
+end
+
+local function file_exists_path(path)
+    local f = io.open(path, "r")
+    if f then f:close(); return true end
+    return false
+end
+
 local function build_full_config(store, active_profile)
     local outbounds = {}
     local w5_up, w5_ip, _ = get_wan5g_info()
@@ -422,6 +434,7 @@ local function build_full_config(store, active_profile)
     local failover_active = (dw_mode == "failover") and w5_up and (read_file("/tmp/wan_failover_active") ~= nil)
     local use_dual_wan = (dw_mode == "boost") and w5_up
     local direct_fb_active = (store.direct_fallback ~= false) and (read_file("/tmp/free_direct_fallback") ~= nil)
+    local em_mode = get_emergency_mode(store)
 
     if direct_fb_active then
         local dir_ob = { tag = "direct", protocol = "freedom", streamSettings = { sockopt = { mark = 255, domainStrategy = "UseIPv4", tcpNoDelay = true } } }
@@ -448,6 +461,95 @@ local function build_full_config(store, active_profile)
             levels = { ["0"] = { handshake = 4, connIdle = 120, uplinkOnly = 2, downlinkOnly = 5 } },
             system = { statsOutboundUplink = true, statsOutboundDownlink = true }
         },
+            inbounds = {
+                {
+                    tag = "tproxy-in",
+                    port = 12345,
+                    listen = "0.0.0.0",
+                    protocol = "dokodemo-door",
+                    settings = { network = "tcp,udp", followRedirect = true },
+                    streamSettings = { sockopt = { tproxy = "tproxy" } },
+                    sniffing = { enabled = true, destOverride = { "http", "tls", "quic" }, routeOnly = true }
+                },
+                {
+                    tag = "socks-lan",
+                    port = 10808,
+                    listen = "0.0.0.0",
+                    protocol = "socks",
+                    settings = { auth = "noauth", udp = true },
+                    sniffing = { enabled = true, destOverride = { "http", "tls", "quic" }, routeOnly = true }
+                },
+                {
+                    tag = "http-lan",
+                    port = 10809,
+                    listen = "0.0.0.0",
+                    protocol = "http",
+                    sniffing = { enabled = true, destOverride = { "http", "tls", "quic" }, routeOnly = true }
+                },
+                {
+                    tag = "api",
+                    port = 10085,
+                    listen = "127.0.0.1",
+                    protocol = "dokodemo-door",
+                    settings = { address = "127.0.0.1" }
+                }
+            },
+            outbounds = outbounds,
+            routing = { domainStrategy = "IPIfNonMatch", rules = rules }
+        }
+    end
+
+    if em_mode ~= "off" then
+        local em_port = (em_mode == "hysteria2") and 10879 or 10878
+        local em_ob = {
+            tag = "pub_1",
+            protocol = "socks",
+            settings = { servers = {{ address = "127.0.0.1", port = em_port }} }
+        }
+        table.insert(outbounds, em_ob)
+        table.insert(outbounds, { tag = "direct", protocol = "freedom", streamSettings = { sockopt = { mark = 255, domainStrategy = "UseIPv4", tcpNoDelay = true } } })
+        table.insert(outbounds, { tag = "dns_out", protocol = "dns" })
+        table.insert(outbounds, { tag = "block", protocol = "blackhole" })
+
+        local rules = {
+            { type = "field", inboundTag = { "tproxy-in" }, port = "53", network = "udp,tcp", outboundTag = "dns_out" }
+        }
+        if store.adblock then
+            table.insert(rules, { type = "field", domain = { "geosite:category-ads-all" }, outboundTag = "block" })
+        end
+        if store.iran_bypass then
+            table.insert(rules, { type = "field", ip = { "geoip:private", "geoip:ir" }, outboundTag = "direct" })
+            table.insert(rules, { type = "field", domain = { "geosite:ir", "ext:iran.dat:ir", "regexp:.*\\.ir$" }, outboundTag = "direct" })
+        else
+            table.insert(rules, { type = "field", ip = { "geoip:private" }, outboundTag = "direct" })
+        end
+        table.insert(rules, { type = "field", inboundTag = { "api" }, outboundTag = "api" })
+        table.insert(rules, { type = "field", network = "tcp,udp", outboundTag = "pub_1" })
+
+        local has_smartdns = (os.execute("pidof smartdns >/dev/null 2>&1") == 0)
+        local dns_servers = {}
+        if store.iran_bypass then
+            if has_smartdns then
+                table.insert(dns_servers, { address = "127.0.0.1", port = 5353, domains = { "geosite:ir", "ext:iran.dat:ir", "regexp:.*\\.ir$" } })
+            else
+                table.insert(dns_servers, { address = "localhost", domains = { "geosite:ir", "ext:iran.dat:ir", "regexp:.*\\.ir$" } })
+            end
+        end
+        if has_smartdns then
+            table.insert(dns_servers, { address = "127.0.0.1", port = 5354 })
+        end
+        table.insert(dns_servers, "https://1.1.1.1/dns-query")
+        table.insert(dns_servers, "8.8.8.8")
+
+        return {
+            log = { loglevel = "warning" },
+            dns = { servers = dns_servers, queryStrategy = "UseIPv4" },
+            stats = {},
+            api = { tag = "api", services = { "StatsService" } },
+            policy = {
+                levels = { ["0"] = { handshake = 6, connIdle = 60, uplinkOnly = 1, downlinkOnly = 3 } },
+                system = { statsOutboundUplink = true, statsOutboundDownlink = true }
+            },
             inbounds = {
                 {
                     tag = "tproxy-in",
@@ -887,6 +989,11 @@ local function get_status(store)
         effective_google_id = eff_g and eff_g.id or nil,
         effective_google_name = (#g_names > 0) and table.concat(g_names, " → ") or nil,
         effective_google_count = #g_list,
+        emergency_mode = get_emergency_mode(store),
+        emergency_resolver = store.emergency_resolver or "192.168.1.1",
+        emergency_hy2_ready = file_exists_path("/usr/sbin/hysteria") and file_exists_path("/etc/emergency-vpn/hysteria2-client.yaml"),
+        emergency_dnstt_ready = file_exists_path("/usr/sbin/dnstt-client") and file_exists_path("/etc/emergency-vpn/dnstt.pub"),
+        emergency_running = (os.execute("pidof hysteria >/dev/null 2>&1 || pidof dnstt-client >/dev/null 2>&1") == 0),
         auth_enabled = (store.panel_pass ~= nil and store.panel_pass ~= ""),
         subscriptions = store.subscriptions,
         client_pins = store.client_pins,
@@ -1264,12 +1371,80 @@ elseif action == "activate" then
     end
     if not found then return send_json({ ok = false, error = "Profile not found" }) end
     os.remove("/tmp/free_direct_fallback")
+    if get_emergency_mode(store) ~= "off" then
+        store.emergency_mode = "off"
+        write_file("/etc/emergency-vpn/mode", "off\n")
+        os.execute("/etc/init.d/emergency-tunnel stop >/dev/null 2>&1")
+    end
     found.enabled = true
     store.active_id = id
     save_store(store)
     local ok, err = apply_profile(found, store)
     if not ok then return send_json({ ok = false, error = err }) end
     send_json(get_status(store))
+
+elseif action == "emergency_set" then
+    local mode = tostring(body.mode or "off")
+    if mode ~= "off" and mode ~= "hysteria2" and mode ~= "dnstt_direct" and mode ~= "dnstt_recursive" then
+        return send_json({ ok = false, error = "Invalid emergency mode" })
+    end
+    local resolver = tostring(body.resolver or store.emergency_resolver or "192.168.1.1"):gsub("%s+", "")
+    if not resolver:match("^%d+%.%d+%.%d+%.%d+$") then resolver = "192.168.1.1" end
+    store.emergency_resolver = resolver
+    os.execute("mkdir -p /etc/emergency-vpn")
+    write_file("/etc/emergency-vpn/resolver", resolver .. "\n")
+
+    if mode == "off" then
+        store.emergency_mode = "off"
+        write_file("/etc/emergency-vpn/mode", "off\n")
+        os.execute("/etc/init.d/emergency-tunnel stop >/dev/null 2>&1")
+        save_store(store)
+        if store.active_id then
+            for _, p in ipairs(store.profiles) do
+                if p.id == store.active_id and p.enabled then
+                    apply_profile(p, store)
+                    break
+                end
+            end
+        end
+        os.execute("sleep 1")
+        return send_json(get_status(store))
+    end
+
+    if mode == "hysteria2" and not (file_exists_path("/usr/sbin/hysteria") and file_exists_path("/etc/emergency-vpn/hysteria2-client.yaml")) then
+        return send_json({ ok = false, error = "Hysteria2 client not installed on router" })
+    end
+    if (mode == "dnstt_direct" or mode == "dnstt_recursive") and not (file_exists_path("/usr/sbin/dnstt-client") and file_exists_path("/etc/emergency-vpn/dnstt.pub")) then
+        return send_json({ ok = false, error = "dnstt-client not installed on router" })
+    end
+
+    os.remove("/tmp/free_direct_fallback")
+    store.emergency_mode = mode
+    write_file("/etc/emergency-vpn/mode", mode .. "\n")
+    save_store(store)
+    os.execute("/etc/init.d/emergency-tunnel restart >/dev/null 2>&1")
+    local eport = (mode == "hysteria2") and "10879" or "10878"
+    os.execute("for i in 1 2 3 4; do netstat -tln 2>/dev/null | grep -q ':" .. eport .. " ' && break; sleep 1; done")
+    local ok, err = apply_profile(nil, store)
+    if not ok then return send_json({ ok = false, error = err }) end
+    os.execute("sleep 1")
+    send_json(get_status(store))
+
+elseif action == "emergency_test" then
+    local em = get_emergency_mode(store)
+    if em == "off" then
+        return send_json({ ok = false, error = "Activate an emergency mode first to test it" })
+    end
+    local eport = (em == "hysteria2") and "10879" or "10878"
+    local p = io.popen("curl -sS --connect-timeout 8 --max-time 16 -x socks5h://127.0.0.1:" .. eport .. " -w '\\n%{http_code} %{time_starttransfer}' 'https://api.ipify.org' 2>/dev/null")
+    local raw = p:read("*a") or ""
+    p:close()
+    local ip, code, ttfb = raw:match("^([%d%.]+)%s*\n(%d+)%s+([%d%.]+)")
+    if code == "200" and ip then
+        send_json({ ok = true, mode = em, ip = ip, ttfb_ms = math.floor((tonumber(ttfb) or 0) * 1000) })
+    else
+        send_json({ ok = false, mode = em, error = "Emergency tunnel did not respond (timeout)" })
+    end
 
 elseif action == "toggle" then
     local id = body.id

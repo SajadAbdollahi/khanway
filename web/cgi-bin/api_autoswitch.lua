@@ -16,6 +16,9 @@ f:close()
 if not store or not store.auto_switch or type(store.profiles) ~= "table" or #store.profiles < 1 then
     os.exit(0)
 end
+if store.emergency_mode and store.emergency_mode ~= "off" then
+    os.exit(0)
+end
 
 local disabled_subs = {}
 for _, sb in ipairs(store.subscriptions or {}) do
