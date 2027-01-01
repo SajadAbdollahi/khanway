@@ -686,9 +686,17 @@ local function build_full_config(store, active_profile)
             table.insert(local_dns_domains, "full:" .. addr)
         end
     end
+    local has_smartdns = (os.execute("pidof smartdns >/dev/null 2>&1") == 0)
     local dns_servers = {}
     if #local_dns_domains > 0 then
-        table.insert(dns_servers, { address = "localhost", domains = local_dns_domains })
+        if has_smartdns then
+            table.insert(dns_servers, { address = "127.0.0.1", port = 5353, domains = local_dns_domains })
+        else
+            table.insert(dns_servers, { address = "localhost", domains = local_dns_domains })
+        end
+    end
+    if has_smartdns then
+        table.insert(dns_servers, { address = "127.0.0.1", port = 5354 })
     end
     table.insert(dns_servers, "https://1.1.1.1/dns-query")
     table.insert(dns_servers, "8.8.8.8")
