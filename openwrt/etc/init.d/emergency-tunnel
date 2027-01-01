@@ -38,7 +38,7 @@ start_service() {
         [ -n "$u2r_pass" ] || return 1
 
         procd_open_instance "udp2raw"
-        procd_set_param command /usr/sbin/udp2raw -c -l 127.0.0.1:51820 -r "${u2r_srv}:0" -k "$u2r_pass" --raw-mode icmp --cipher-mode aes128cbc --auth-mode hmac_sha1 -a --log-level 3
+        procd_set_param command /usr/sbin/udp2raw -c -l 127.0.0.1:51820 -r "${u2r_srv}:4096" -k "$u2r_pass" --raw-mode icmp --cipher-mode aes128cbc --auth-mode hmac_sha1 --log-level 3
         procd_set_param respawn 3600 3 0
         procd_set_param stdout 1
         procd_set_param stderr 1
